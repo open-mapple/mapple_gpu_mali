@@ -671,6 +671,19 @@ vmg_texture *vmg_texture_create(vmg_device *dev, const vmg_texture_desc *d)
 // The surface of a copied texture imported beside it (portrait, across x down), for the copies (and turns) on the GPU;
 // NULL, or why they stay on the CPU. A pitch the driver cannot take (Valhall: rows of 64 bytes; llvmpipe: its own
 // layout) is folded: f surface rows side by side as one texture row of f * bpr bytes, for the smallest f it takes.
+// Row alignment a linear IOSurface needs to be imported in place: Valhall's 64 bytes, as Mesa demands for non-YUV
+// formats; VMG_LINEAR_ROW_ALIGN=N (with Mesa's patch 0010) tries less.
+static unsigned linear_row_mask(void)
+{
+    static int mask = -1;
+    if (mask < 0) {
+        const char *e = getenv("VMG_LINEAR_ROW_ALIGN");
+        int n = e ? atoi(e) : 64;
+        mask = n > 0 && n <= 64 && !(n & (n - 1)) ? n - 1 : 63;
+    }
+    return (unsigned)mask;
+}
+
 static const char *surface_import(vmg_device *dev, vmg_texture *t, const struct pipe_resource *texture, uint32_t across,
                                   uint32_t down, size_t bpr)
 {
@@ -688,7 +701,7 @@ static const char *surface_import(vmg_device *dev, vmg_texture *t, const struct 
     for (uint32_t f = 1; f <= 8; f *= 2) {
         uint32_t rows = (down + f - 1) / f;
         if (f > 1 && (bpr % bs || (uint64_t)rows * f * bpr > room || f * bpr / bs > 16384)) break;
-        if (dev->panfrost && ((f * bpr) & 63)) continue;
+        if (dev->panfrost && ((f * bpr) & linear_row_mask())) continue;
         templ.width0 = f > 1 ? (uint32_t)(f * bpr / bs) : across;
         templ.height0 = (uint16_t)(f > 1 ? rows : down);
         struct pipe_resource *r = NULL;
@@ -924,19 +937,19 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
             vmg_drm_surface_fd_close((int)wh.handle);
             return NULL;
         }
-        if ((wh.stride & 63) && logged < 32) {
+        if ((wh.stride & linear_row_mask()) && logged < 32) {
             logged++;
-            fprintf(stderr, "vmg: IOSurface %u plane %u %ux%u '%c%c%c%c' bpr %u: pitch not 64-aligned, copied (texture %ux%u %s)\n",
+            fprintf(stderr, "vmg: IOSurface %u plane %u %ux%u '%c%c%c%c' bpr %u: pitch not %u-aligned, copied (texture %ux%u %s)\n",
                     surface_id, plane, sw, sh, sfmt >> 24, (sfmt >> 16) & 0xff, (sfmt >> 8) & 0xff, sfmt & 0xff, wh.stride,
-                    templ.width0, templ.height0, util_format_short_name(templ.format));
+                    linear_row_mask() + 1, templ.width0, templ.height0, util_format_short_name(templ.format));
         }
         wh.modifier = 0;   // DRM_FORMAT_MOD_LINEAR
         // Valhall wants linear rows aligned to 64 bytes: surfaces with other pitches (many of CoreAnimation's layer
         // surfaces) cannot be imported and get a separate texture, copied from/to the surface around each use.
-        if (wh.stride && !(wh.stride & 63) && !kernel_switch("kern.mapple_gpu_surf_copy"))
+        if (wh.stride && !(wh.stride & linear_row_mask()) && !kernel_switch("kern.mapple_gpu_surf_copy"))
             res = dev->screen->resource_from_handle(dev->screen, &templ, &wh, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
         vmg_drm_surface_fd_close((int)wh.handle);
-        if (!res && wh.stride && !(wh.stride & 63) && logged < 32) {
+        if (!res && wh.stride && !(wh.stride & linear_row_mask()) && logged < 32) {
             logged++;
             fprintf(stderr, "vmg: IOSurface %u plane %u %ux%u '%c%c%c%c' bpr %u: import refused, copied (texture %ux%u %s)\n",
                     surface_id, plane, sw, sh, sfmt >> 24, (sfmt >> 16) & 0xff, (sfmt >> 8) & 0xff, sfmt & 0xff, wh.stride,

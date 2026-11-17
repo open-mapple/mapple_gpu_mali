@@ -1,0 +1,32 @@
+XNU: VMG_LINEAR_ROW_ALIGN=N lets imported linear images (IOSurfaces) have rows aligned to N bytes instead of the format's requirement, to find what the GPU really needs.
+diff --git a/src/panfrost/lib/pan_mod.c b/src/panfrost/lib/pan_mod.c
+index 0424a76..9c5e9ec 100644
+--- a/src/panfrost/lib/pan_mod.c
++++ b/src/panfrost/lib/pan_mod.c
+@@ -15,6 +15,9 @@
+ #include "pan_texture.h"
+ 
+ #include "util/format/u_format.h"
++#ifdef __APPLE__
++#include <stdlib.h>
++#endif
+ 
+ static bool
+ pan_mod_afbc_match(uint64_t mod)
+@@ -719,6 +722,16 @@ pan_mod_linear_init_slice_layout(
+       pan_format_get_plane_blocksize(props->format, plane_idx);
+    struct pan_image_extent mip_extent_el;
+ 
++#ifdef __APPLE__
++   /* VMG_LINEAR_ROW_ALIGN=N: imported linear images (IOSurfaces) may have
++    * rows aligned to N bytes instead (to find what the GPU really needs). */
++   const char *row_align = getenv("VMG_LINEAR_ROW_ALIGN");
++   if (use_explicit_layout && row_align && atoi(row_align) > 0 &&
++       util_is_power_of_two_nonzero(atoi(row_align)) &&
++       (unsigned)atoi(row_align) - 1 < align_mask)
++      align_mask = atoi(row_align) - 1;
++#endif
++
+    if (util_format_is_compressed(props->format)) {
+       assert(util_format_get_num_planes(props->format) == 1);
+       mip_extent_el.width = DIV_ROUND_UP(
