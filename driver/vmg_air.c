@@ -147,6 +147,7 @@ typedef struct {
     struct hash_table *vals;      // LLVMValueRef -> val*
     struct hash_table *blocks;    // LLVMBasicBlockRef -> nir_block*
     struct hash_table *phis;      // LLVMValueRef (phi) -> nir_variable*
+    struct hash_table *agg_phis;  // LLVMValueRef (aggregate phi) -> agg_phi*
     struct hash_table *globals;   // LLVMValueRef (global) -> val* (pointers: space + offset in index)
     const vmg_air_input *in;
     vmg_reflection *refl;
@@ -2016,6 +2017,55 @@ static nir_variable *phi_var(T *t, LLVMValueRef phi)
     return he ? he->data : NULL;
 }
 
+// Aggregate phis (RenderBox's uber_fragment: { <4 x half>, i8 } sample results): one variable per scalar or vector
+// member, in member order.
+#define AGG_PHI_MAX 16
+typedef struct { unsigned n; nir_variable *v[AGG_PHI_MAX]; } agg_phi;
+
+static agg_phi *agg_phi_of(T *t, LLVMValueRef phi)
+{
+    struct hash_entry *he = _mesa_hash_table_search(t->agg_phis, phi);
+    return he ? he->data : NULL;
+}
+
+static bool agg_phi_vars(T *t, LLVMTypeRef ty, agg_phi *p)
+{
+    if (is_aggregate(ty)) {
+        bool st = ts_LLVMGetTypeKind(ty) == LLVMStructTypeKind;
+        unsigned m = st ? ts_LLVMCountStructElementTypes(ty) : ts_LLVMGetArrayLength(ty);
+        for (unsigned i = 0; i < m; i++)
+            if (!agg_phi_vars(t, st ? ts_LLVMStructGetTypeAtIndex(ty, i) : ts_LLVMGetElementType(ty), p)) return false;
+        return true;
+    }
+    unsigned bits, comps; bool flt;
+    if (p->n >= AGG_PHI_MAX || !type_info(ty, &bits, &comps, &flt)) return false;
+    p->v[p->n++] = nir_local_variable_create(t->impl, glsl_for(bits, comps, false), "phi");
+    return true;
+}
+
+static bool agg_phi_defs(val *v, nir_def **d, unsigned *n)
+{
+    if (v->kind == V_AGG) {
+        for (unsigned i = 0; i < v->n; i++)
+            if (!agg_phi_defs(v->e[i], d, n)) return false;
+        return true;
+    }
+    if (v->kind != V_SSA || *n >= AGG_PHI_MAX) return false;
+    d[(*n)++] = v->def;
+    return true;
+}
+
+static val *agg_phi_load(T *t, LLVMTypeRef ty, const agg_phi *p, unsigned *n)
+{
+    if (!is_aggregate(ty)) return vssa(t, nir_load_var(&t->b, p->v[(*n)++]));
+    bool st = ts_LLVMGetTypeKind(ty) == LLVMStructTypeKind;
+    unsigned m = st ? ts_LLVMCountStructElementTypes(ty) : ts_LLVMGetArrayLength(ty);
+    val *a = vnew(t, V_AGG);
+    a->n = m; a->e = ralloc_array(t->mem, val *, m ? m : 1);
+    for (unsigned i = 0; i < m; i++) a->e[i] = agg_phi_load(t, st ? ts_LLVMStructGetTypeAtIndex(ty, i) : ts_LLVMGetElementType(ty), p, n);
+    return a;
+}
+
 // Stores the incoming values of the phis of `to` for the edge from `from` (at the builder's cursor).
 static bool edge_copies(T *t, LLVMBasicBlockRef from, LLVMBasicBlockRef to)
 {
@@ -2024,11 +2074,20 @@ static bool edge_copies(T *t, LLVMBasicBlockRef from, LLVMBasicBlockRef to)
     unsigned n = 0;
     for (LLVMValueRef i = ts_LLVMGetFirstInstruction(to); i && ts_LLVMGetInstructionOpcode(i) == LLVMPHI; i = ts_LLVMGetNextInstruction(i)) {
         nir_variable *var = phi_var(t, i);
-        if (!var) continue;   // pointer/aggregate phis are not supported (failed earlier)
+        agg_phi *ap = var ? NULL : agg_phi_of(t, i);
+        if (!var && !ap) continue;
         for (unsigned k = 0; k < ts_LLVMCountIncoming(i); k++) {
             if (ts_LLVMGetIncomingBlock(i, k) != from) continue;
             val *v = value(t, ts_LLVMGetIncomingValue(i, k));
             if (!v) return false;
+            if (ap) {
+                nir_def *d[AGG_PHI_MAX];
+                unsigned m = 0;
+                if (!agg_phi_defs(v, d, &m) || m != ap->n) FAILB(t, "aggregate phi with a non-value member");
+                if (n + m > 64) FAILB(t, "too many phis");
+                for (unsigned j = 0; j < m; j++) { copies[n].var = ap->v[j]; copies[n].d = d[j]; n++; }
+                break;
+            }
             nir_def *d = v->kind == V_SSA ? v->def : NULL;
             if (v->kind == V_PTR) {
                 // the slot travels with the offset (a pointer phi can pick a buffer per thread); the memory cannot
@@ -2214,6 +2273,12 @@ static bool instruction(T *t, LLVMValueRef inst)
     }
     case LLVMCall: r = call(t, inst); break;
     case LLVMPHI: {
+        agg_phi *ap = agg_phi_of(t, inst);
+        if (ap) {
+            unsigned n = 0;
+            r = agg_phi_load(t, ts_LLVMTypeOf(inst), ap, &n);
+            break;
+        }
         nir_variable *var = phi_var(t, inst);
         if (!var) FAILB(t, "phi of an unsupported type");
         nir_def *d = nir_load_var(&t->b, var);
@@ -2304,9 +2369,15 @@ static bool declare_phis(T *t)
                 _mesa_hash_table_destroy(seen, NULL);
                 gt = mixed ? glsl_vector_type(GLSL_TYPE_UINT, 2) : glsl_uint_type();   // offset[, SSBO slot]
             }
+            else if (is_aggregate(ty)) {
+                agg_phi *p = rzalloc(t->mem, agg_phi);
+                if (!agg_phi_vars(t, ty, p)) FAILB(t, "phi of an aggregate with pointers or too many members");
+                _mesa_hash_table_insert(t->agg_phis, i, p);
+                continue;
+            }
             else {
                 unsigned bits, comps; bool flt;
-                if (!type_info(ty, &bits, &comps, &flt)) FAILB(t, "phi of an aggregate");
+                if (!type_info(ty, &bits, &comps, &flt)) FAILB(t, "phi of an unsupported type");
                 gt = glsl_for(bits, comps, false);
             }
             nir_variable *var = nir_local_variable_create(t->impl, gt, "phi");
@@ -2951,6 +3022,7 @@ static nir_shader *translate_module(const nir_shader_compiler_options *options, 
     t.vals = _mesa_pointer_hash_table_create(t.mem);
     t.blocks = _mesa_pointer_hash_table_create(t.mem);
     t.phis = _mesa_pointer_hash_table_create(t.mem);
+    t.agg_phis = _mesa_pointer_hash_table_create(t.mem);
     t.globals = _mesa_pointer_hash_table_create(t.mem);
     if (t.stage == MESA_SHADER_FRAGMENT) {
         t.s->info.fs.origin_upper_left = true;   // Metal: row 0 on top
