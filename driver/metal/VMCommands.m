@@ -283,6 +283,8 @@ VM_CATCH_ALL(VMCommandBuffer)
 
 - (uint64_t)protectionOptions { return 0; }               // SPI (CoreAnimation): no content protection
 - (void)setProtectionOptions:(uint64_t)options {}
+// SPI (CoreAnimation 18): _MTLCommandBuffer's own version throws, so the catch-all never sees it
+- (void)setResponsibleTaskIDs:(const unsigned int *)ids count:(unsigned int)count {}
 
 - (instancetype)initWithQueue:(id)queue retainedReferences:(BOOL)retained {
     if ((self = [super initWithQueue:queue retainedReferences:retained])) {
