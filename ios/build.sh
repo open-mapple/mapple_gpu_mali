@@ -102,6 +102,7 @@ driver() {
       -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework QuartzCore -framework CoreGraphics \
       -o "$B/MappleMTLDriver"
   sed "s/BUILD_VERSION/$(date +%Y%m%d.%H%M)/" "$HERE/Info.plist" > "$B/Info.plist"
+  cp "$HERE/vmg.env" "$B/vmg.env"
   rm -rf "$OUT/MappleMTLDriver.dSYM"; [ -d "$B/MappleMTLDriver.dSYM" ] && mv "$B/MappleMTLDriver.dSYM" "$OUT/"   # symbols stay off the phone
   codesign -s - -f "$B"
   echo "bundle: $B"
