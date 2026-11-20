@@ -53,6 +53,9 @@ extern const struct vgpu_backend vgpu_backend_mock;
 // Mesa's pandecode. NULL = none.
 typedef void (*vgpu_mock_submit_hook)(const struct vgpu_submit *submit, void *ctx);
 void vgpu_mock_set_submit_hook(vgpu_mock_submit_hook hook, void *ctx);
+// CREATE_BO calls first .. first + count - 1 (counted from 1 over the process) fail with ENOMEM, as the kernel's
+// refusal does; returns the number of CREATE_BO calls so far.
+unsigned vgpu_mock_fail_bo(unsigned first, unsigned count);
 size_t vgpu_mock_mappings(void);   // CPU mappings still in place (tests: back to the baseline after closes)
 
 #ifdef __cplusplus

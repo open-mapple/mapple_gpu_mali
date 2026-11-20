@@ -173,6 +173,8 @@ void vmg_isa_counters(uint64_t *functions, uint64_t *fallbacks, uint64_t *compil
 uint32_t vmg_gpu_product_id(void);
 // Mesa's BO cache: its size, and emptying it (returns what it held). 0 without a Panfrost device.
 uint64_t vmg_bo_cache_bytes(void);
+// GPU allocations the kernel refused so far in this process (Mesa dropped the batches that needed them).
+uint64_t vmg_alloc_failures(void);
 uint64_t vmg_bo_cache_empty(void);
 char *vmg_air_to_nir_text(vmg_device *dev, const vmg_air_input *in, char **error);
 

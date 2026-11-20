@@ -306,6 +306,9 @@ void VMCaptureSetConstants(id function, NSString *line);
 - (uint32_t)promiseWrittenSurfaces:(VMDevice *)device;
 @property (nonatomic) void *vmgTrace;   // VMG_TRACE_FRAME record (VMCommands.m)
 @property (nonatomic) uint64_t vmgCommitTime, vmgFlushTime;   // mach_absolute_time, for VMShmStats
+// Encode time: GPU memory for its inline data was refused, so it is not run; it completes with vmgError.
+@property (nonatomic) BOOL vmgRefused;
+@property (nonatomic, strong) NSError *vmgError;
 @end
 
 id<MTLRenderCommandEncoder> VMNewRenderEncoder(VMCommandBuffer *cb, MTLRenderPassDescriptor *desc);

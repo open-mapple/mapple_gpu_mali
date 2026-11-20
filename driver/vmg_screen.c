@@ -318,6 +318,8 @@ void panfrost_screen_bo_cache_empty(struct pipe_screen *screen);
 size_t panfrost_screen_bo_cache_bytes(struct pipe_screen *screen);
 static vmg_device *g_bo_cache_dev;              // the process's Panfrost device (one per process)
 uint64_t vmg_bo_cache_bytes(void) { return g_bo_cache_dev ? panfrost_screen_bo_cache_bytes(g_bo_cache_dev->screen) : 0; }
+uint64_t panfrost_screen_alloc_failures(struct pipe_screen *screen);
+uint64_t vmg_alloc_failures(void) { return g_bo_cache_dev ? panfrost_screen_alloc_failures(g_bo_cache_dev->screen) : 0; }
 uint64_t vmg_bo_cache_empty(void)
 {
     uint64_t was = vmg_bo_cache_bytes();

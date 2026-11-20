@@ -66,6 +66,14 @@ static vgpu_mock_submit_hook g_hook;
 static void *g_hookCtx;
 void vgpu_mock_set_submit_hook(vgpu_mock_submit_hook hook, void *ctx) { g_hook = hook; g_hookCtx = ctx; }
 
+static _Atomic unsigned g_creates, g_failFirst, g_failCount;
+unsigned vgpu_mock_fail_bo(unsigned first, unsigned count)
+{
+    g_failFirst = first;
+    g_failCount = count;
+    return g_creates;
+}
+
 static int mock_open(void **out)
 {
     MockConn *c = calloc(1, sizeof *c);
@@ -211,6 +219,8 @@ static int mock_ioctl(void *conn, enum vgpu_selector sel, void *arg, size_t size
         struct vgpu_create_bo *a = arg;
         size_t sz = ((size_t)a->size + getpagesize() - 1) & ~((size_t)getpagesize() - 1);
         if (!sz) { ret = -EINVAL; break; }
+        unsigned n = ++g_creates;
+        if (n >= g_failFirst && n - g_failFirst < g_failCount) { ret = -ENOMEM; break; }
         uint32_t h = c->nextBO;
         while (h < MAX_HANDLES && c->bos[h].addr) h++;
         if (h >= MAX_HANDLES) { ret = -ENOMEM; break; }

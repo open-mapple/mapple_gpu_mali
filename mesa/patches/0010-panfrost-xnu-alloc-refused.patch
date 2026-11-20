@@ -1,0 +1,314 @@
+XNU (Open Mapple): a refused GPU allocation is never fatal. A pool whose BO is refused hands out zeroed CPU memory
+at GPU address 0; panfrost_bo_create counts the refusal (alloc_failures), and a batch made while the count moved is not
+submitted. A batch begins even when its pool preallocation is refused. A shader whose upload was refused keeps its
+binary and is uploaded again before it draws or dispatches; until then the draw or dispatch is dropped. The embedding
+driver reads the count by screen.
+
+diff --git a/src/gallium/drivers/panfrost/pan_bo.c b/src/gallium/drivers/panfrost/pan_bo.c
+index 6f54e01..f8c9854 100644
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -413,6 +413,13 @@ panfrost_screen_bo_cache_bytes(struct pipe_screen *screen)
+    return panfrost_bo_cache_bytes(pan_device(screen));
+ }
+ 
++/* XNU (Open Mapple): refused GPU allocations so far (and draws dropped for them), by screen. */
++uint64_t
++panfrost_screen_alloc_failures(struct pipe_screen *screen)
++{
++   return p_atomic_read(&pan_device(screen)->alloc_failures);
++}
++
+ int
+ panfrost_bo_mmap(struct panfrost_bo *bo)
+ {
+@@ -499,8 +506,10 @@ panfrost_bo_create(struct panfrost_device *dev, size_t size, uint32_t flags,
+       bo = panfrost_bo_alloc(dev, size, flags, label);
+    }
+ 
+-   if (!bo)
++   if (!bo) {
++      p_atomic_inc(&dev->alloc_failures);
+       return NULL;
++   }
+ 
+    /* Only mmap now if we know we need to. For CPU-invisible buffers, we
+     * never map since we don't care about their contents; they're purely
+diff --git a/src/gallium/drivers/panfrost/pan_bo.h b/src/gallium/drivers/panfrost/pan_bo.h
+index 8d332b7..91e9bc7 100644
+--- a/src/gallium/drivers/panfrost/pan_bo.h
++++ b/src/gallium/drivers/panfrost/pan_bo.h
+@@ -142,6 +142,7 @@ size_t panfrost_bo_cache_bytes(struct panfrost_device *dev);
+ struct pipe_screen;
+ void panfrost_screen_bo_cache_empty(struct pipe_screen *screen);
+ size_t panfrost_screen_bo_cache_bytes(struct pipe_screen *screen);
++uint64_t panfrost_screen_alloc_failures(struct pipe_screen *screen);
+ 
+ const char *panfrost_bo_replace_label(struct panfrost_bo *bo, const char *label,
+                                       bool set_kernel_label);
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 56eecfb..1e155b0 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3443,6 +3443,10 @@ panfrost_single_draw_direct(struct panfrost_batch *batch,
+ 
+    panfrost_update_active_prim(ctx, info);
+ 
++   if (!panfrost_shader_ready(ctx, ctx->prog[MESA_SHADER_VERTEX]) ||
++       !panfrost_shader_ready(ctx, ctx->prog[MESA_SHADER_FRAGMENT]))
++      return;
++
+    /* Take into account a negative bias */
+    ctx->vertex_count =
+       draw->count + (info->index_size ? abs(draw->index_bias) : 0);
+@@ -3602,6 +3606,10 @@ panfrost_draw_indirect(struct pipe_context *pipe,
+ 
+    panfrost_update_active_prim(ctx, &tmp_info);
+ 
++   if (!panfrost_shader_ready(ctx, ctx->prog[MESA_SHADER_VERTEX]) ||
++       !panfrost_shader_ready(ctx, ctx->prog[MESA_SHADER_FRAGMENT]))
++      return;
++
+    ctx->drawid = drawid_offset;
+ 
+    batch->indices = 0;
+@@ -3727,6 +3735,9 @@ panfrost_launch_grid_on_batch(struct pipe_context *pipe,
+       return;
+    }
+ 
++   if (!panfrost_shader_ready(ctx, ctx->prog[MESA_SHADER_COMPUTE]))
++      return;
++
+    ctx->compute_grid = info;
+ 
+    /* Conservatively assume workgroup size changes every launch */
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index 70edccd..5df7153 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -417,6 +417,10 @@ struct panfrost_compiled_shader {
+ 
+    /* Mask of state that dirties the sysvals */
+    unsigned dirty_3d, dirty_shader;
++
++   /* XNU (Open Mapple): the binary while its upload is refused (panfrost_shader_ready uploads it again) */
++   struct util_dynarray refused_binary;
++   bool upload;
+ };
+ 
+ /* Shader CSO */
+@@ -534,6 +538,9 @@ void panfrost_flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
+ 
+ bool panfrost_render_condition_check(struct panfrost_context *ctx);
+ 
++bool panfrost_shader_ready(struct panfrost_context *ctx,
++                           struct panfrost_compiled_shader *s);
++
+ void panfrost_update_shader_variant(struct panfrost_context *ctx,
+                                     mesa_shader_stage type);
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_device.h b/src/gallium/drivers/panfrost/pan_device.h
+index 71b247f..3089db0 100644
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -133,6 +133,10 @@ struct panfrost_device {
+       struct list_head buckets[NR_BO_CACHE_BUCKETS];
+    } bo_cache;
+ 
++   /* XNU (Open Mapple): refused GPU allocations and draws dropped for them. A batch made while it moved is not
++    * submitted. */
++   uint64_t alloc_failures;
++
+    struct pan_fb_preload_cache fb_preload_cache;
+    struct pan_blend_shader_cache blend_shaders;
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_jm.c b/src/gallium/drivers/panfrost/pan_jm.c
+index 0de10d2..6269215 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.c
++++ b/src/gallium/drivers/panfrost/pan_jm.c
+@@ -35,8 +35,6 @@ GENX(jm_init_batch)(struct panfrost_batch *batch)
+          &batch->pool.base, PAN_DESC(FRAMEBUFFER), PAN_DESC(ZS_CRC_EXTENSION),
+          PAN_DESC_ARRAY(MAX2(batch->key.nr_cbufs, 1), RENDER_TARGET));
+ #endif
+-   if (!batch->framebuffer.gpu)
+-      return -1;
+ 
+ #if PAN_ARCH >= 6
+    batch->tls = pan_pool_alloc_desc(&batch->pool.base, LOCAL_STORAGE);
+@@ -211,6 +209,10 @@ GENX(jm_submit_batch)(struct panfrost_batch *batch)
+    uint32_t out_sync = batch->ctx->syncobj;
+    int ret = 0;
+ 
++   /* XNU (Open Mapple): something this batch needs was refused, so its jobs may point at address 0 */
++   if (p_atomic_read(&dev->alloc_failures) != batch->alloc_failures)
++      return -ENOMEM;
++
+    unsigned reqs =
+       batch->need_job_req_cycle_count ? PANFROST_JD_REQ_CYCLE_COUNT : 0;
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_job.c b/src/gallium/drivers/panfrost/pan_job.c
+index e14aa1a..206771e 100644
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -74,9 +74,10 @@ panfrost_batch_init(struct panfrost_context *ctx,
+ 
+    /* Preallocate the main pool, since every batch has at least one job
+     * structure so it will be used */
+-   if (panfrost_pool_init(&batch->pool, NULL, dev, 0, 65536, "Batch pool",
+-                          true, true))
+-      return -1;
++   /* A refused preallocation is counted (alloc_failures) and the batch is dropped at submit */
++   panfrost_pool_init(&batch->pool, NULL, dev, 0, 65536, "Batch pool", true,
++                      true);
++   batch->alloc_failures = p_atomic_read(&dev->alloc_failures);
+ 
+    /* Don't preallocate the invisible pool, since not every batch will use
+     * the pre-allocation, particularly if the varyings are larger than the
+diff --git a/src/gallium/drivers/panfrost/pan_job.h b/src/gallium/drivers/panfrost/pan_job.h
+index 60a081d..bd7c4ad 100644
+--- a/src/gallium/drivers/panfrost/pan_job.h
++++ b/src/gallium/drivers/panfrost/pan_job.h
+@@ -77,6 +77,9 @@ struct panfrost_batch {
+     * varyings */
+    struct panfrost_pool invisible_pool;
+ 
++   /* XNU (Open Mapple): the device's alloc_failures when the batch began */
++   uint64_t alloc_failures;
++
+    /* Scratchpad BO bound to the batch, or NULL if none bound yet */
+    struct panfrost_bo *scratchpad;
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_mempool.c b/src/gallium/drivers/panfrost/pan_mempool.c
+index 1c90261..93f5c3a 100644
+--- a/src/gallium/drivers/panfrost/pan_mempool.c
++++ b/src/gallium/drivers/panfrost/pan_mempool.c
+@@ -63,6 +63,7 @@ panfrost_pool_init(struct panfrost_pool *pool, void *memctx,
+ 
+    memset(pool, 0, sizeof(*pool));
+    pan_pool_init(&pool->base, slab_size);
++   util_dynarray_init(&pool->scratch, NULL);
+    pool->dev = dev;
+    pool->create_flags = create_flags;
+    pool->label = label;
+@@ -84,6 +85,10 @@ panfrost_pool_cleanup(struct panfrost_pool *pool)
+ {
+    PAN_TRACE_FUNC(PAN_TRACE_GL_MEMPOOL);
+ 
++   util_dynarray_foreach(&pool->scratch, void *, p)
++      free(*p);
++   util_dynarray_fini(&pool->scratch);
++
+    if (!pool->owned) {
+       panfrost_bo_unreference(pool->transient_bo);
+       return;
+@@ -118,6 +123,17 @@ panfrost_pool_get_bo_handles(struct panfrost_pool *pool, uint32_t *handles)
+ 
+ #define PAN_GUARD_SIZE 4096
+ 
++/* XNU (Open Mapple): the kernel refused the BO. Callers write descriptors without checking, so they get zeroed CPU
++ * memory and GPU address 0; panfrost_bo_create counted the refusal, so the batch is not submitted. */
++static struct pan_ptr
++panfrost_pool_alloc_refused(struct panfrost_pool *pool, size_t sz)
++{
++   void *p = calloc(1, MAX2(sz, 1));
++   if (p)
++      util_dynarray_append(&pool->scratch, p);
++   return (struct pan_ptr){.cpu = p, .gpu = 0};
++}
++
+ static struct pan_ptr
+ panfrost_pool_alloc_aligned(struct panfrost_pool *pool, size_t sz,
+                             unsigned alignment)
+@@ -163,7 +179,7 @@ panfrost_pool_alloc_aligned(struct panfrost_pool *pool, size_t sz,
+       bo = panfrost_pool_alloc_backing(
+          pool, ALIGN_POT(MAX2(pool->base.slab_size, sz), 4096));
+       if (!bo)
+-         return (struct pan_ptr){0};
++         return panfrost_pool_alloc_refused(pool, sz);
+ 
+       offset = 0;
+    }
+diff --git a/src/gallium/drivers/panfrost/pan_mempool.h b/src/gallium/drivers/panfrost/pan_mempool.h
+index 34b4e56..b1162ae 100644
+--- a/src/gallium/drivers/panfrost/pan_mempool.h
++++ b/src/gallium/drivers/panfrost/pan_mempool.h
+@@ -37,6 +37,9 @@ struct panfrost_pool {
+    /* Mode of the pool. BO management is in the pool for owned mode, but
+     * the consumed for unowned mode. */
+    bool owned;
++
++   /* XNU (Open Mapple): CPU memory handed out when a BO is refused (GPU address 0), freed with the pool */
++   struct util_dynarray scratch;
+ };
+ 
+ static inline struct panfrost_pool *
+@@ -61,6 +64,9 @@ struct panfrost_pool_ref {
+ static inline struct panfrost_pool_ref
+ panfrost_pool_take_ref(struct panfrost_pool *pool, uint64_t ptr)
+ {
++   if (!ptr)
++      return (struct panfrost_pool_ref){0};
++
+    if (!pool->owned)
+       panfrost_bo_reference(pool->transient_bo);
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
+index 1af9f84..f3ab37f 100644
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -317,8 +317,6 @@ panfrost_shader_get(struct pipe_screen *pscreen,
+                                  res.binary.size, 128));
+    }
+ 
+-   util_dynarray_fini(&res.binary);
+-
+    /* Don't upload RSD for fragment shaders since they need draw-time
+     * merging for e.g. depth/stencil/alpha. RSDs are replaced by simpler
+     * shader program descriptors on Valhall, which can be preuploaded even
+@@ -327,9 +325,46 @@ panfrost_shader_get(struct pipe_screen *pscreen,
+       !(uncompiled->nir->info.stage == MESA_SHADER_FRAGMENT && dev->arch <= 7);
+    screen->vtbl.prepare_shader(state, desc_pool, upload);
+ 
++   state->upload = upload;
++   if (res.binary.size && (!state->bin.gpu || (upload && !state->state.gpu)))
++      state->refused_binary = res.binary;
++   else
++      util_dynarray_fini(&res.binary);
++
+    panfrost_analyze_sysvals(state);
+ }
+ 
++/* XNU (Open Mapple): a variant whose upload was refused is uploaded again before it is used. False when it still is,
++ * or when no shader is bound: the draw or dispatch is dropped and counted, so its batch is not submitted. */
++bool
++panfrost_shader_ready(struct panfrost_context *ctx,
++                      struct panfrost_compiled_shader *s)
++{
++   struct panfrost_device *dev = pan_device(ctx->base.screen);
++
++   if (s && !s->refused_binary.size)
++      return true;
++
++   if (s) {
++      if (!s->bin.gpu)
++         s->bin = panfrost_pool_take_ref(
++            &ctx->shaders,
++            pan_pool_upload_aligned(&ctx->shaders.base, s->refused_binary.data,
++                                    s->refused_binary.size, 128));
++      if (s->bin.gpu) {
++         pan_screen(ctx->base.screen)->vtbl.prepare_shader(s, &ctx->descs,
++                                                           s->upload);
++         if (!s->upload || s->state.gpu) {
++            util_dynarray_fini(&s->refused_binary);
++            return true;
++         }
++      }
++   }
++
++   p_atomic_inc(&dev->alloc_failures);
++   return false;
++}
++
+ static void
+ panfrost_build_vs_key(struct panfrost_context *ctx,
+                       struct panfrost_vs_key *key,

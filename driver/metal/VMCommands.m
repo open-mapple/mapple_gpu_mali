@@ -315,6 +315,7 @@ VM_CATCH_ALL(VMCommandBuffer)
     if (length > VMInlineChunk / 4) {
         *offset = 0;
         VMBuffer *b = (VMBuffer *)[device newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared];
+        if (!b) self.vmgRefused = YES;
         [self keepAlive:b];
         return b;
     }
@@ -322,6 +323,12 @@ VM_CATCH_ALL(VMCommandBuffer)
     [_lock lock];
     if (!_inline || _inlineUsed + aligned > VMInlineChunk) {
         _inline = [device takeInlineChunk:VMInlineChunk];
+        if (!_inline) {
+            [_lock unlock];
+            self.vmgRefused = YES;
+            *offset = 0;
+            return nil;
+        }
         if (!_inlineChunks) _inlineChunks = [NSMutableArray array];
         [_inlineChunks addObject:_inline];
         _inlineUsed = 0;
@@ -543,7 +550,7 @@ static void VMDidComplete(VMDevice *device, VMCommandQueue *queue, VMCommandBuff
     vmg_fence_release(device.vmg, fence);
     [cb endSurfaceUse];
     [cb releaseKept];
-    [queue commandBufferDidComplete:cb startTime:start completionTime:mach_absolute_time() error:nil];
+    [queue commandBufferDidComplete:cb startTime:start completionTime:mach_absolute_time() error:cb.vmgError];
 }
 
 // VMG_POLL_COMPLETION=1 (comparisons): the GPU queue polls the fence every 100 us without blocking. Each poll is a
@@ -622,10 +629,16 @@ static void VMWaitCompletion(VMDevice *device, VMCommandQueue *queue, VMCommandB
                 vmg_stats_take(device.vmg, &trace->st);   // drop what came before this command buffer
                 vgpu_counters(calls0, &jobs0);
             }
-            [cb execute];
+            // A refused GPU allocation drops what needed it (Mesa does not submit that batch) and fails the command
+            // buffer; one refused at encode time is not run at all.
+            uint64_t refused = vmg_alloc_failures();
+            if (!cb.vmgRefused) [cb execute];
             if (trace) trace->replayed = mach_absolute_time();
             vmg_fence *fence = NULL;
             vmg_flush(device.vmg, &fence);
+            if (cb.vmgRefused || vmg_alloc_failures() != refused)
+                cb.vmgError = [NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorOutOfMemory
+                                              userInfo:@{ NSLocalizedDescriptionKey : @"GPU memory refused" }];
             cb.vmgFlushTime = mach_absolute_time();
             if (trace) {
                 trace->flushed = mach_absolute_time();
