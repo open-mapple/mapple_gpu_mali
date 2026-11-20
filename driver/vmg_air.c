@@ -315,7 +315,10 @@ static val *constant(T *t, LLVMValueRef c)
     LLVMTypeRef ty = ts_LLVMTypeOf(c);
     LLVMTypeKind k = ts_LLVMGetTypeKind(ty);
     if (ts_LLVMIsAConstantExpr(c)) return const_expr(t, c);
-    if (ts_LLVMIsAGlobalVariable(c) || ts_LLVMIsAFunction(c)) return value(t, c);
+    // A function as a value is an indirect call's target (Mercury's shippou kernels select between two); value()
+    // would hand it straight back here.
+    if (ts_LLVMIsAFunction(c)) FAIL(t, "function pointer (indirect call)");
+    if (ts_LLVMIsAGlobalVariable(c)) return value(t, c);
     if (is_undef(c) || ts_LLVMIsAConstantAggregateZero(c) || ts_LLVMIsAConstantPointerNull(c))
         return zero_val(t, ty);
     if (k == LLVMVectorTypeKind) {
