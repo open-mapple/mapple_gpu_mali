@@ -803,7 +803,9 @@ static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, u
     }
     struct pipe_resource templ;
     texture_template(dev, d, &templ);
-    templ.bind &= ~(unsigned)PIPE_BIND_SHARED;
+    // Copied to and from the surface by the CPU: linear. Mapping an AFBC or u-interleaved texture for reading gave back
+    // (near) zeros on the phone: the widgets' _RB4 surfaces came out black.
+    templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | PIPE_BIND_LINEAR;
     struct pipe_resource *res = ok ? dev->screen->resource_create(dev->screen, &templ) : NULL;
     if (!res) { CFRelease(s); return NULL; }
     vmg_texture *t = texture_wrap(res, d);
@@ -833,7 +835,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
             fprintf(stderr, "vmg: IOSurface %u bpr %zu height %zu as format %u (texture %ux%u): %s\n", surface_id, bpr, sh,
                     d->mtl_format, templ.width0, templ.height0, fits ? "copied as half floats" : "larger than the surface, refused");
         }
-        templ.bind &= ~(unsigned)PIPE_BIND_SHARED;
+        templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | PIPE_BIND_LINEAR;
         struct pipe_resource *r = fits ? dev->screen->resource_create(dev->screen, &templ) : NULL;
         if (!r) { CFRelease(s); return NULL; }
         vmg_texture *t = texture_wrap(r, d);
@@ -858,7 +860,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
         const char *how = "larger than the surface, refused";
         char buf[64];
         if (fits) {
-            templ.bind &= ~(unsigned)PIPE_BIND_SHARED;
+            templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | PIPE_BIND_LINEAR;
             res = dev->screen->resource_create(dev->screen, &templ);
             if (!res) { CFRelease(s); return NULL; }
             t = texture_wrap(res, d);
