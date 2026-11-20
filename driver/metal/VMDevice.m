@@ -203,25 +203,36 @@ static const void *const VMGPUQueueKey = &VMGPUQueueKey;
 // iOS: Metal.framework (_MTLRegisterDevices) with the IOAcceleratorES service.
 _Atomic uint64_t gVMPressureEvents, gVMPressureFreed;
 
+// libdispatch's private flags: this process passed its own memory limit's warning level, or the limit itself.
+#ifndef DISPATCH_MEMORYPRESSURE_PROC_LIMIT_WARN
+#define DISPATCH_MEMORYPRESSURE_PROC_LIMIT_WARN 0x10
+#define DISPATCH_MEMORYPRESSURE_PROC_LIMIT_CRITICAL 0x20
+#endif
+
 // A memory pressure notification gives Mesa's BO cache back to the system, unless kern.mapple_gpu_pressure is 0. GPU
-// memory counts in this process's footprint (the kernel's mp_gpu_footprint), so this is what memorystatus asks for.
+// memory counts in this process's footprint (the kernel's mp_gpu_footprint), so this is what memorystatus asks for:
+// system-wide pressure, or this process nearing its own jetsam limit (a separate source, so the first works without it).
 static void VMWatchMemoryPressure(dispatch_queue_t queue)
 {
-    static dispatch_source_t source;
+    static dispatch_source_t sources[2];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
-                                        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, queue);
-        if (!source) return;
-        dispatch_source_set_event_handler(source, ^{
-            int on = 1;
-            size_t len = sizeof on;
-            if (sysctlbyname("kern.mapple_gpu_pressure", &on, &len, NULL, 0) != 0) on = 1;
-            if (!on) return;
-            atomic_fetch_add_explicit(&gVMPressureEvents, 1, memory_order_relaxed);
-            atomic_fetch_add_explicit(&gVMPressureFreed, vmg_bo_cache_empty(), memory_order_relaxed);
-        });
-        dispatch_resume(source);
+        const uintptr_t masks[2] = { DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+                                     DISPATCH_MEMORYPRESSURE_PROC_LIMIT_WARN | DISPATCH_MEMORYPRESSURE_PROC_LIMIT_CRITICAL };
+        for (int i = 0; i < 2; i++) {
+            dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, masks[i], queue);
+            if (!source) continue;
+            dispatch_source_set_event_handler(source, ^{
+                int on = 1;
+                size_t len = sizeof on;
+                if (sysctlbyname("kern.mapple_gpu_pressure", &on, &len, NULL, 0) != 0) on = 1;
+                if (!on) return;
+                atomic_fetch_add_explicit(&gVMPressureEvents, 1, memory_order_relaxed);
+                atomic_fetch_add_explicit(&gVMPressureFreed, vmg_bo_cache_empty(), memory_order_relaxed);
+            });
+            dispatch_resume(source);
+            sources[i] = source;
+        }
     });
 }
 
