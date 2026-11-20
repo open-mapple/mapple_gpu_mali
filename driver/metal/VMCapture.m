@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 
 static const void *const kConstantsKey = &kConstantsKey;
+static const void *const kBaseKey = &kBaseKey;
 static _Atomic int written;     // passes this process has written since vmg-capture-all last changed: at most six
 
 // Where trigger files are looked for, in order: the process's own temporary directory (where VMG_STDERR=auto writes
@@ -50,8 +51,11 @@ BOOL VMPassCaptureRoom(void) {
     return atomic_load(&written) < 6;
 }
 
-void VMCaptureSetConstants(id function, NSString *line) {
+// base: the library function it was made from, when the caller named the specialisation (RenderBox).
+void VMCaptureSetConstants(id function, NSString *base, NSString *line) {
     if (function && line) objc_setAssociatedObject(function, kConstantsKey, line, OBJC_ASSOCIATION_COPY);
+    if (function && base && ![base isEqualToString:[function name]])
+        objc_setAssociatedObject(function, kBaseKey, base, OBJC_ASSOCIATION_COPY);
 }
 
 @implementation VMPassCapture {
@@ -123,6 +127,9 @@ void VMCaptureSetConstants(id function, NSString *line) {
     NSString *vc = objc_getAssociatedObject(d.vertexFunction, kConstantsKey), *fc = objc_getAssociatedObject(d.fragmentFunction, kConstantsKey);
     if (vc) [_script appendFormat:@"pconst %p v %@\n", (__bridge void *)p, vc];
     if (fc) [_script appendFormat:@"pconst %p f %@\n", (__bridge void *)p, fc];
+    NSString *vb = objc_getAssociatedObject(d.vertexFunction, kBaseKey), *fb = objc_getAssociatedObject(d.fragmentFunction, kBaseKey);
+    if (vb) [_script appendFormat:@"pbase %p v %@\n", (__bridge void *)p, vb];
+    if (fb) [_script appendFormat:@"pbase %p f %@\n", (__bridge void *)p, fb];
 }
 
 - (void)buffer:(id<MTLBuffer>)b offset:(NSUInteger)o index:(NSUInteger)i stage:(int)s {

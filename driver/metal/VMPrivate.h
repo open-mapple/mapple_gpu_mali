@@ -259,7 +259,7 @@ BOOL VMPassCaptureRoom(void);      // a capture would still be written (fewer th
 - (void)draw:(vmg_draw_info)info index:(id<MTLBuffer>)index;
 - (void)finish;
 @end
-void VMCaptureSetConstants(id function, NSString *line);
+void VMCaptureSetConstants(id function, NSString *base, NSString *line);
 const char *VMCaptureDir(int i);
 BOOL VMCaptureFile(const char *name);
 

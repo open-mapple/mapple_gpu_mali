@@ -121,7 +121,7 @@ static void VMFunctionNote(id<MTLFunction> f, NSString *name, MTLFunctionConstan
     static _Atomic int lines;
     if (!f || !values) return;
     NSString *line = VMConstantsLine(values);
-    VMCaptureSetConstants(f, line);
+    VMCaptureSetConstants(f, name, line);
     if (atomic_fetch_add(&lines, 1) < 160)
         fprintf(stderr, "vmg: fn %p %s: %s\n", (__bridge void *)f, name.UTF8String, line.UTF8String);
 }

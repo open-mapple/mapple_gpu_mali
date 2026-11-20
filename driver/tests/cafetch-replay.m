@@ -5,10 +5,14 @@
 // state field at a time, for bisecting:
 //   mask0=M mask1=M   every pipeline's write mask on attachment 0 / 1     blend0=0|1 blend1=0|1   blending off/on
 //   c1=private        attachment 1 private instead of memoryless          store1=1  attachment 1 stored
+//   fmt542=N          pixel format N wherever format 542 (RenderBox's _RB4 RGB8_444_2P) appears: the Mac reads none back
 //   split             a new encoder (load, store) before every draw       draws=N   only the first N draws
 //   tex=grey          every texture without bytes filled with mid grey (default: a gradient)
 //   astc=gradient     ASTC textures replaced by a BGRA8 gradient of their size (llvmpipe on the Mac decodes no ASTC)
 //   dev=mac           drawn on the Mac's GPU instead of this driver (the reference; it decodes ASTC)
+//   vfn=NAME ffn=NAME the library function for a captured name it does not have. RenderBox names its specialisations
+//                     (fQgAAAAAAAAAeEnQA); captures record the function they came from (pbase), older ones need
+//   fnlog=VMGERR      the process's vmgerr file: its "vmg: fn" lines give each constants set's function
 // Textures keep their captured mip level count (levels past 0 generated from the gradient), samplers their LOD range,
 // and a bind's own LOD clamps (bindlod).
 // Usage: cafetch-replay DIR LIBRARY [OUT.ppm|-] [override...]   (LIBRARY: a .metallib, else a Metal source file)
@@ -94,13 +98,26 @@ int main(int argc, char **argv) { @autoreleasepool {
     id<MTLTexture> att[8] = {nil};
     NSMutableDictionary<NSString *, MTLRenderPipelineDescriptor *> *pd = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *vconst = [NSMutableDictionary dictionary], *fconst = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *vbase = [NSMutableDictionary dictionary], *fbase = [NSMutableDictionary dictionary];
+    // fnlog: "vmg: fn 0x... NAME: CONSTANTS" lines, CONSTANTS -> NAME (the first function logged with that set)
+    NSMutableDictionary<NSString *, NSString *> *logged = [NSMutableDictionary dictionary];
+    for (NSString *l in [[NSString stringWithContentsOfFile:ov[@"fnlog"] ?: @"" encoding:NSUTF8StringEncoding error:nil]
+                            componentsSeparatedByString:@"\n"]) {
+        if (![l hasPrefix:@"vmg: fn "]) continue;
+        NSRange c = [l rangeOfString:@": " options:0 range:NSMakeRange(8, l.length - 8)];
+        NSArray *w = [[l substringWithRange:NSMakeRange(8, c.location - 8)] componentsSeparatedByString:@" "];
+        NSString *consts = [l substringFromIndex:NSMaxRange(c)];
+        if (w.count == 2 && !logged[consts]) logged[consts] = w[1];
+    }
     for (NSString *l in lines) {
         NSArray<NSString *> *w = [l componentsSeparatedByString:@" "];
         if (w.count < 2) continue;
         NSDictionary *d = kv(w, 1);
         if ([w[0] isEqualToString:@"att"]) {
             unsigned i = (unsigned)w[1].intValue;
-            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:[d[@"fmt"] integerValue]
+            NSInteger af = [d[@"fmt"] integerValue];
+            if (af == 542 && ov[@"fmt542"]) af = ov[@"fmt542"].integerValue;
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:af
                 width:[d[@"w"] integerValue] height:[d[@"h"] integerValue] mipmapped:NO];
             td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
             td.storageMode = (MTLStorageMode)[d[@"storage"] integerValue];
@@ -129,7 +146,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             MTLRenderPipelineColorAttachmentDescriptor *c = pd[w[1]].colorAttachments[w[2].intValue];
             NSDictionary *e = kv(w, 3);
             int i = w[2].intValue;
-            c.pixelFormat = [e[@"fmt"] integerValue];
+            c.pixelFormat = [e[@"fmt"] integerValue] == 542 && ov[@"fmt542"] ? ov[@"fmt542"].integerValue : [e[@"fmt"] integerValue];
             c.writeMask = [(ov[[NSString stringWithFormat:@"mask%d", i]] ?: e[@"mask"]) integerValue];
             c.blendingEnabled = [(ov[[NSString stringWithFormat:@"blend%d", i]] ?: e[@"blend"]) boolValue];
             c.rgbBlendOperation = [e[@"rgbop"] integerValue];
@@ -150,6 +167,8 @@ int main(int argc, char **argv) { @autoreleasepool {
             v.stride = [e[@"stride"] integerValue];
             v.stepFunction = [e[@"step"] integerValue];
             v.stepRate = MAX([e[@"rate"] integerValue], 1);
+        } else if ([w[0] isEqualToString:@"pbase"] && w.count > 3) {
+            ([w[2] isEqualToString:@"v"] ? vbase : fbase)[w[1]] = w[3];
         } else if ([w[0] isEqualToString:@"pconst"] && w.count > 3) {
             NSString *rest = [[w subarrayWithRange:NSMakeRange(3, w.count - 3)] componentsJoinedByString:@" "];
             ([w[2] isEqualToString:@"v"] ? vconst : fconst)[w[1]] = rest;
@@ -160,8 +179,11 @@ int main(int argc, char **argv) { @autoreleasepool {
         MTLRenderPipelineDescriptor *p = pd[k];
         NSArray *names = [p.label componentsSeparatedByString:@"|"];
         MTLFunctionConstantValues *vc = vconst[k] ? constants(vconst[k]) : nil, *fc = fconst[k] ? constants(fconst[k]) : nil;
-        p.vertexFunction = vc ? [lib newFunctionWithName:names[0] constantValues:vc error:&err] : [lib newFunctionWithName:names[0]];
-        p.fragmentFunction = fc ? [lib newFunctionWithName:names[1] constantValues:fc error:&err] : [lib newFunctionWithName:names[1]];
+        NSString *vn = names[0], *fn = names[1];
+        if (![lib.functionNames containsObject:vn]) vn = vbase[k] ?: (vconst[k] ? logged[vconst[k]] : nil) ?: ov[@"vfn"] ?: vn;
+        if (![lib.functionNames containsObject:fn]) fn = fbase[k] ?: (fconst[k] ? logged[fconst[k]] : nil) ?: ov[@"ffn"] ?: fn;
+        p.vertexFunction = vc ? [lib newFunctionWithName:vn constantValues:vc error:&err] : [lib newFunctionWithName:vn];
+        p.fragmentFunction = fc ? [lib newFunctionWithName:fn constantValues:fc error:&err] : [lib newFunctionWithName:fn];
         if (!p.vertexFunction || !p.fragmentFunction) { printf("pipeline %s: functions %s\n", k.UTF8String, err.description.UTF8String); continue; }
         id<MTLRenderPipelineState> s = [dev newRenderPipelineStateWithDescriptor:p error:&err];
         if (!s) { printf("pipeline %s: %s\n", k.UTF8String, err.description.UTF8String); continue; }
