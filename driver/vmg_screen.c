@@ -46,7 +46,7 @@ static uint32_t rasterizer_hash(const void *key) { return _mesa_hash_data(key, s
 static bool rasterizer_equal(const void *a, const void *b) { return !memcmp(a, b, sizeof(struct pipe_rasterizer_state)); }
 
 // Variables for processes we do not start (backboardd): KEY=VALUE lines, without overriding the environment.
-static void load_env_file(void)
+static void load_env_file_once(void)
 {
     // In the bundle first: every process that loads the driver may read it (backboardd's sandbox may not reach /var/root).
     FILE *f = fopen("/System/Library/Extensions/MappleMTLDriver.bundle/vmg.env", "r");
@@ -74,6 +74,13 @@ static void load_env_file(void)
         }
         if (freopen(path, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
+}
+
+// Read once per process, by whichever comes first: a device, or the driver's class setup (the capture trace switch).
+void vmg_load_env(void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, load_env_file_once);
 }
 
 // ---- Translation cache --------------------------------------------------------------------------------------------
@@ -329,7 +336,7 @@ uint64_t vmg_bo_cache_empty(void)
 
 vmg_device *vmg_device_create(const char *which, char *error, size_t error_size)
 {
-    load_env_file();
+    vmg_load_env();
     air_cache_init();
     if (!which) which = getenv("VMG_DRIVER");
 #if TARGET_OS_IPHONE

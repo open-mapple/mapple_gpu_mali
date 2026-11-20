@@ -260,7 +260,7 @@ BOOL VMPassCaptureRoom(void);      // a capture would still be written (fewer th
 - (void)finish;
 @end
 void VMCaptureSetConstants(id function, NSString *line);
-const char *VMCaptureDir(void);
+const char *VMCaptureDir(int i);
 BOOL VMCaptureFile(const char *name);
 
 @interface VMComputePipelineState : _MTLObjectWithLabel <MTLComputePipelineState>

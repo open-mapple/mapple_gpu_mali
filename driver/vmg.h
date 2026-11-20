@@ -175,6 +175,8 @@ uint32_t vmg_gpu_product_id(void);
 uint64_t vmg_bo_cache_bytes(void);
 // GPU allocations the kernel refused so far in this process (Mesa dropped the batches that needed them).
 uint64_t vmg_alloc_failures(void);
+// The driver bundle's vmg.env into the environment (variables already set win), once per process.
+void vmg_load_env(void);
 uint64_t vmg_bo_cache_empty(void);
 char *vmg_air_to_nir_text(vmg_device *dev, const vmg_air_input *in, char **error);
 
