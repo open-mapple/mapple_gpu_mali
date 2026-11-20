@@ -904,6 +904,13 @@ void vmg_cmd_set_visibility(vmg_device *dev, uint8_t mode, size_t offset)
 
 // ---- Draw-time binding ----------------------------------------------------------------------------------------------
 
+// Surface textures a shader stored into (write/read_write textures): copied out like render targets, after the work.
+static void stage_images_written(vmg_device *dev, enum vmg_stage stage, const vmg_shader *sh)
+{
+    for (uint32_t w = sh->refl.textures_written; w; w &= w - 1)
+        vmg_texture_written(dev, dev->stage[stage].textures[__builtin_ctz(w)]);
+}
+
 static void bind_stage(vmg_device *dev, enum vmg_stage stage, vmg_shader *sh, const uint32_t *extra_header, unsigned extra_words)
 {
     struct pipe_context *pipe = dev->pipe;
@@ -1178,6 +1185,8 @@ void vmg_cmd_draw(vmg_device *dev, const vmg_draw_info *d)
         ind.stride = d->index_buffer ? 20 : 16;
     }
     pipe->draw_vbo(pipe, &info, 0, d->indirect ? &ind : NULL, &draw, 1);
+    stage_images_written(dev, VMG_VERTEX, p->desc.vertex);
+    if (p->desc.fragment) stage_images_written(dev, VMG_FRAGMENT, p->desc.fragment);
     if (bounded) pipe->set_scissor_states(pipe, 0, 1, &dev->scissor);
 }
 
@@ -1214,6 +1223,7 @@ void vmg_cmd_dispatch(vmg_device *dev, const vmg_dispatch_info *d)
     g.variable_shared_mem = dyn;
     if (d->indirect) { g.indirect = d->indirect->res; g.indirect_offset = (unsigned)d->indirect_offset; }
     pipe->launch_grid(pipe, &g);
+    stage_images_written(dev, VMG_COMPUTE, k);
     // As after render passes: nothing of the kernel stays bound once it may be released.
     pipe->bind_compute_state(pipe, NULL);
     pipe->set_sampler_views(pipe, MESA_SHADER_COMPUTE, 0, 0, VMG_MAX_TEXTURES, NULL);

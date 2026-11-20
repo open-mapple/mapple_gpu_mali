@@ -1055,6 +1055,7 @@ vmg_texture *vmg_texture_create_view(vmg_device *dev, vmg_texture *parent, unsig
     static const uint8_t map[6] = { PIPE_SWIZZLE_0, PIPE_SWIZZLE_1, PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W };
     for (unsigned i = 0; i < 4; i++) t->swizzle[i] = swizzle ? map[MIN2(swizzle[i], 5)] : parent->swizzle[i];
     t->surface_id = parent->surface_id; t->plane = parent->plane; t->surface_copy = parent->surface_copy;
+    t->ycbcr = parent->ycbcr; t->rgb444 = parent->rgb444;   // the same planes, converted the same way
     if (parent->surface) t->surface = (void *)CFRetain(parent->surface);
     t->buffer = parent->buffer; t->buffer_offset = parent->buffer_offset; t->buffer_bpr = parent->buffer_bpr;
     t->bcopy = parent->bcopy;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // RGB8_444_2P (542) over a two-plane 4:4:4 surface, as RenderBox draws widgets into its '_RB4' surfaces and
 // CoreAnimation samples them: a compute pass reads every texel, and a render pass draws a gradient into a second
-// surface; on our device and on the Mac's GPU the texels read, and the plane bytes written, must agree exactly.
+// surface (directly and through a view of the same format), and a compute kernel writes a third; on our device and on the Mac's GPU the texels read, and the plane bytes written, must agree exactly.
 // Usage: rgb444   (llvmpipe)
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurfaceRef.h>
@@ -14,6 +14,8 @@ static NSString *const kMSL = @
     "#include <metal_stdlib>\nusing namespace metal;\n"
     "kernel void k(texture2d<float> t [[texture(0)]], device float4 *o [[buffer(0)]], constant uint2 &n [[buffer(1)]],\n"
     "              uint2 p [[thread_position_in_grid]]) { if (p.x < n.x && p.y < n.y) o[p.y * n.x + p.x] = t.read(p); }\n"
+    "kernel void kw(texture2d<float, access::write> t [[texture(0)]], constant uint2 &n [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
+    "  if (p.x < n.x && p.y < n.y) t.write(float4((p.x + 0.5) / n.x, (p.y + 0.5) / n.y, 0.25, 1), p); }\n"
     "struct V { float4 p [[position]]; };\n"
     "vertex V v(uint i [[vertex_id]]) { float2 q = float2((i << 1) & 2, i & 2); return { float4(q * 2 - 1, 0, 1) }; }\n"
     "fragment float4 f(V in [[stage_in]], constant float2 &n [[buffer(0)]]) {\n"
@@ -73,7 +75,7 @@ static float *readTexels(id<MTLDevice> dev, IOSurfaceRef s, int w, int h) {
     return r;
 }
 
-static bool draw(id<MTLDevice> dev, IOSurfaceRef s, int w, int h) {
+static bool draw(id<MTLDevice> dev, IOSurfaceRef s, int w, int h, bool view) {
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:kMSL options:nil error:&err];
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
@@ -82,6 +84,7 @@ static bool draw(id<MTLDevice> dev, IOSurfaceRef s, int w, int h) {
     pd.colorAttachments[0].pixelFormat = (MTLPixelFormat)542;
     id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
     id<MTLTexture> t = [dev newTextureWithDescriptor:desc(w, h, MTLTextureUsageRenderTarget) iosurface:s plane:0];
+    if (view) t = [t newTextureViewWithPixelFormat:(MTLPixelFormat)542];
     if (!t || !ps) return false;
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = t;
@@ -93,6 +96,25 @@ static bool draw(id<MTLDevice> dev, IOSurfaceRef s, int w, int h) {
     float n[2] = { (float)w, (float)h };
     [e setFragmentBytes:n length:8 atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    return true;
+}
+
+static bool computeWrite(id<MTLDevice> dev, IOSurfaceRef s, int w, int h) {
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:kMSL options:nil error:&err];
+    id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"kw"] error:&err];
+    id<MTLTexture> t = [dev newTextureWithDescriptor:desc(w, h, MTLTextureUsageShaderWrite) iosurface:s plane:0];
+    if (!t || !ps) return false;
+    id<MTLCommandBuffer> cb = [[dev newCommandQueue] commandBuffer];
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:ps];
+    [e setTexture:t atIndex:0];
+    uint32_t n[2] = { (uint32_t)w, (uint32_t)h };
+    [e setBytes:n length:8 atIndex:0];
+    [e dispatchThreadgroups:MTLSizeMake((w + 7) / 8, (h + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     [e endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
@@ -131,12 +153,21 @@ int main(void) {
             printf("read  %2dx%-2d: %s\n", w, h, bad ? "FAIL" : "ok");
             failed += bad != 0;
             free(a); free(b);
+            for (int view = 0; view < 2; view++) {
+                IOSurfaceRef so = surface(w, h), sm = surface(w, h);
+                bad = !draw(ours, so, w, h, view) || !draw(mac, sm, w, h, view);
+                if (!bad) bad = compareSurfaces(so, sm, w, h);
+                printf("write %2dx%-2d%s: %s\n", w, h, view ? " through a view" : "", bad ? "FAIL" : "ok");
+                failed += bad != 0;
+                CFRelease(so); CFRelease(sm);
+            }
             IOSurfaceRef so = surface(w, h), sm = surface(w, h);
-            bad = !draw(ours, so, w, h) || !draw(mac, sm, w, h);
+            bad = !computeWrite(ours, so, w, h) || !computeWrite(mac, sm, w, h);
             if (!bad) bad = compareSurfaces(so, sm, w, h);
-            printf("write %2dx%-2d: %s\n", w, h, bad ? "FAIL" : "ok");
+            printf("write %2dx%-2d from a compute kernel: %s\n", w, h, bad ? "FAIL" : "ok");
             failed += bad != 0;
-            CFRelease(s); CFRelease(so); CFRelease(sm);
+            CFRelease(so); CFRelease(sm);
+            CFRelease(s);
         }
         printf("rgb444: %d failed\n", failed);
         return failed != 0;
