@@ -864,8 +864,8 @@ void vmg_cmd_set_texture(vmg_device *dev, enum vmg_stage stage, unsigned slot, v
 
 void vmg_cmd_set_sampler(vmg_device *dev, enum vmg_stage stage, unsigned slot, vmg_sampler *s, float lod_min, float lod_max)
 {
-    (void)lod_min; (void)lod_max;
     if (slot >= VMG_MAX_SAMPLERS) return;
+    s = vmg_sampler_clamped(dev, s, lod_min, lod_max);
     static int trace_draw = -1;
     if (trace_draw < 0) trace_draw = getenv("VMG_TRACE_DRAW") && atoi(getenv("VMG_TRACE_DRAW")) == 1;
     if (trace_draw && s)

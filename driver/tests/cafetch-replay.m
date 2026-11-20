@@ -8,6 +8,9 @@
 //   split             a new encoder (load, store) before every draw       draws=N   only the first N draws
 //   tex=grey          every texture without bytes filled with mid grey (default: a gradient)
 //   astc=gradient     ASTC textures replaced by a BGRA8 gradient of their size (llvmpipe on the Mac decodes no ASTC)
+//   dev=mac           drawn on the Mac's GPU instead of this driver (the reference; it decodes ASTC)
+// Textures keep their captured mip level count (levels past 0 generated from the gradient), samplers their LOD range,
+// and a bind's own LOD clamps (bindlod).
 // Usage: cafetch-replay DIR LIBRARY [OUT.ppm|-] [override...]   (LIBRARY: a .metallib, else a Metal source file)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -75,7 +78,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSString *script = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"script.txt"]
                                                  encoding:NSUTF8StringEncoding error:nil];
     if (!script) { printf("%s: no script.txt\n", argv[1]); return 1; }
-    id<MTLDevice> dev = TSMtlCreateDevice();
+    id<MTLDevice> dev = [ov[@"dev"] isEqualToString:@"mac"] ? MTLCreateSystemDefaultDevice() : TSMtlCreateDevice();
     NSError *err = nil;
     id<MTLLibrary> lib = [libPath hasSuffix:@".metallib"] ? [dev newLibraryWithURL:[NSURL fileURLWithPath:libPath] error:&err]
         : [dev newLibraryWithSource:[NSString stringWithContentsOfFile:libPath encoding:NSUTF8StringEncoding error:nil]
@@ -217,9 +220,13 @@ int main(int argc, char **argv) { @autoreleasepool {
                     width:[d[@"w"] integerValue] height:[d[@"h"] integerValue] mipmapped:NO];
                 td.usage = MTLTextureUsageShaderRead;
                 td.storageMode = MTLStorageModeShared;
+                NSUInteger levels = MAX([d[@"levels"] integerValue], 1), most = 1;
+                for (NSUInteger s = MAX(td.width, td.height); s > 1; s /= 2) most++;
+                td.mipmapLevelCount = MIN(levels, most);
                 NSArray *sw = [d[@"swizzle"] componentsSeparatedByString:@","];
                 if (sw.count == 4) td.swizzle = MTLTextureSwizzleChannelsMake([sw[0] intValue], [sw[1] intValue], [sw[2] intValue], [sw[3] intValue]);
                 t = [dev newTextureWithDescriptor:td];
+                if (!t) { printf("texture not made: %s\n", l.UTF8String); continue; }
                 NSData *b = [d[@"blob"] intValue] >= 0 ? blob(d[@"blob"]) : nil;
                 NSUInteger tw = t.width, th = t.height;
                 if (b && td.pixelFormat >= MTLPixelFormatASTC_4x4_sRGB && td.pixelFormat <= MTLPixelFormatASTC_12x12_LDR) {
@@ -236,6 +243,14 @@ int main(int argc, char **argv) { @autoreleasepool {
                         }
                     [t replaceRegion:MTLRegionMake2D(0, 0, tw, th) mipmapLevel:0 withBytes:px bytesPerRow:tw * 4];
                     free(px);
+                    if (t.mipmapLevelCount > 1) {
+                        id<MTLCommandBuffer> mcb = [[dev newCommandQueue] commandBuffer];
+                        id<MTLBlitCommandEncoder> bl = [mcb blitCommandEncoder];
+                        [bl generateMipmapsForTexture:t];
+                        [bl endEncoding];
+                        [mcb commit];
+                        [mcb waitUntilCompleted];
+                    }
                 }
                 [keep addObject:t];
             }
@@ -249,9 +264,18 @@ int main(int argc, char **argv) { @autoreleasepool {
                 else if ([w[k] isEqualToString:@"mag"]) sd.magFilter = w[k + 1].integerValue;
                 else if ([w[k] isEqualToString:@"mip"]) sd.mipFilter = w[k + 1].integerValue;
                 else if ([w[k] isEqualToString:@"address"] && k + 2 < w.count) { sd.sAddressMode = w[k + 1].integerValue; sd.tAddressMode = w[k + 2].integerValue; }
+                else if ([w[k] isEqualToString:@"lod"]) {
+                    NSArray *r = [w[k + 1] componentsSeparatedByString:@".."];
+                    if (r.count == 2) { sd.lodMinClamp = [r[0] floatValue]; sd.lodMaxClamp = [r[1] floatValue]; }
+                }
             }
             id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:sd];
-            if (w[1].intValue == 0) [e setVertexSamplerState:s atIndex:w[2].integerValue];
+            NSUInteger bi = [w indexOfObject:@"bindlod"];
+            NSArray *br = bi != NSNotFound && bi + 1 < w.count ? [w[bi + 1] componentsSeparatedByString:@".."] : nil;
+            if (br.count == 2) {
+                if (w[1].intValue == 0) [e setVertexSamplerState:s lodMinClamp:[br[0] floatValue] lodMaxClamp:[br[1] floatValue] atIndex:w[2].integerValue];
+                else [e setFragmentSamplerState:s lodMinClamp:[br[0] floatValue] lodMaxClamp:[br[1] floatValue] atIndex:w[2].integerValue];
+            } else if (w[1].intValue == 0) [e setVertexSamplerState:s atIndex:w[2].integerValue];
             else [e setFragmentSamplerState:s atIndex:w[2].integerValue];
         } else if ([op isEqualToString:@"draw"]) {
             if (draws >= maxDraws) continue;
@@ -269,6 +293,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             int ib = [d[@"index"] intValue];
             if (ib >= 0) {
                 NSData *b = blob(d[@"index"]);
+                if (!b.length) { printf("draw skipped: index blob b%s.bin missing\n", [d[@"index"] UTF8String]); continue; }
                 id<MTLBuffer> mb = [dev newBufferWithBytes:b.bytes length:b.length options:MTLResourceStorageModeShared];
                 [keep addObject:mb];
                 [e drawIndexedPrimitives:[d[@"prim"] integerValue] indexCount:[d[@"count"] integerValue]

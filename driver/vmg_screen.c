@@ -1239,9 +1239,27 @@ vmg_sampler *vmg_sampler_create_constexpr(vmg_device *dev, uint64_t w)
     return sampler_create(dev, &d);
 }
 
+// The sampler with a bind's LOD clamps in place of its own (Metal: setSamplerState:lodMinClamp:lodMaxClamp:atIndex:).
+// Variants are kept until the sampler goes: one bound to an earlier draw of this command buffer stays valid.
+vmg_sampler *vmg_sampler_clamped(vmg_device *dev, vmg_sampler *s, float lod_min, float lod_max)
+{
+    if (!s || (s->state.min_lod == lod_min && s->state.max_lod == lod_max)) return s;
+    for (vmg_sampler *v = s->clamped; v; v = v->clamped)
+        if (v->state.min_lod == lod_min && v->state.max_lod == lod_max) return v;
+    vmg_sampler *v = calloc(1, sizeof *v);
+    v->state = s->state;
+    v->state.min_lod = lod_min;
+    v->state.max_lod = lod_max;
+    v->cso = dev->pipe->create_sampler_state(dev->pipe, &v->state);
+    v->clamped = s->clamped;
+    s->clamped = v;
+    return v;
+}
+
 void vmg_sampler_release(vmg_device *dev, vmg_sampler *s)
 {
     if (!s) return;
+    vmg_sampler_release(dev, s->clamped);
     vmg_unbind_object(dev, s);
     dev->pipe->delete_sampler_state(dev->pipe, s->cso);
     free(s);

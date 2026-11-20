@@ -92,7 +92,11 @@ void vmg_texture_forget(vmg_device *dev, vmg_texture *t);
 // Drops every binding slot that still points at an object being freed (buffer, texture or sampler).
 void vmg_unbind_object(vmg_device *dev, const void *obj);
 
-struct vmg_sampler { void *cso; struct pipe_sampler_state state; };
+struct vmg_sampler {
+    void *cso;
+    struct pipe_sampler_state state;
+    struct vmg_sampler *clamped;      // the same sampler with a bind's LOD clamps (setSamplerState:lodMinClamp:...), freed with it
+};
 struct vmg_dsa { void *cso; };
 
 struct vmg_shader {
@@ -186,6 +190,7 @@ struct nir_shader *vmg_air_translate(const struct nir_shader_compiler_options *o
 char **vmg_air_vertex_outputs_uncached(const void *bitcode, size_t size, unsigned *count, char **error);
 // vmg_formats.c
 enum pipe_format vmg_pipe_format(unsigned mtl_format);
+vmg_sampler *vmg_sampler_clamped(vmg_device *dev, vmg_sampler *s, float lod_min, float lod_max);
 enum pipe_format vmg_vertex_format(unsigned mtl_vertex_format);
 
 // vmg_bounds.c (P4/P5 of docs/ANALISI-PRESTAZIONI-2026-11-06.md)

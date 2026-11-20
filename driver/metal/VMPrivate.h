@@ -254,7 +254,7 @@ BOOL VMPassCaptureRoom(void);      // a capture would still be written (fewer th
 - (void)buffer:(id<MTLBuffer>)b offset:(NSUInteger)o index:(NSUInteger)i stage:(int)s;
 - (void)offset:(NSUInteger)o index:(NSUInteger)i stage:(int)s;
 - (void)texture:(id<MTLTexture>)t index:(NSUInteger)i stage:(int)s;
-- (void)sampler:(VMSamplerState *)smp index:(NSUInteger)i stage:(int)s;
+- (void)sampler:(VMSamplerState *)smp index:(NSUInteger)i stage:(int)s lodMin:(float)mn lodMax:(float)mx;
 - (void)line:(NSString *)l;
 - (void)draw:(vmg_draw_info)info index:(id<MTLBuffer>)index;
 - (void)finish;

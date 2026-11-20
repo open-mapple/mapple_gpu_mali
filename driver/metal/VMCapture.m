@@ -118,8 +118,10 @@ void VMCaptureSetConstants(id function, NSString *line) {
      t.swizzle.green, t.swizzle.blue, t.swizzle.alpha, bytes ? (int)[self blob:bytes] : -1];
 }
 
-- (void)sampler:(VMSamplerState *)smp index:(NSUInteger)i stage:(int)s {
-    [_script appendFormat:@"smp %d %lu %@\n", s, (unsigned long)i, smp ? smp.traceState : @"none"];
+- (void)sampler:(VMSamplerState *)smp index:(NSUInteger)i stage:(int)s lodMin:(float)mn lodMax:(float)mx {
+    BOOL bind = smp && (mn != smp.lodMin || mx != smp.lodMax);   // setSamplerState:lodMinClamp:lodMaxClamp:atIndex:
+    [_script appendFormat:@"smp %d %lu %@%@\n", s, (unsigned long)i, smp ? smp.traceState : @"none",
+     bind ? [NSString stringWithFormat:@" bindlod %g..%g", mn, mx] : @""];
 }
 
 - (void)line:(NSString *)l {

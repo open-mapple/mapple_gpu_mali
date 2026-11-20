@@ -196,7 +196,9 @@ VM_CATCH_ALL(VMComputeEncoder)
     [VMEncoderCB(self) recordCommand:^{ vmg_cmd_set_sampler(d.vmg, VMG_COMPUTE, (unsigned)index, s.vmg, s.lodMin, s.lodMax); }];
 }
 - (void)setSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMin lodMaxClamp:(float)lodMax atIndex:(NSUInteger)index {
-    [self setSamplerState:sampler atIndex:index];
+    VMDevice *d = VMEncoderDevice(self);
+    VMSamplerState *s = (VMSamplerState *)sampler;
+    [VMEncoderCB(self) recordCommand:^{ vmg_cmd_set_sampler(d.vmg, VMG_COMPUTE, (unsigned)index, s.vmg, lodMin, lodMax); }];
 }
 - (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)samplers withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setSamplerState:samplers[i] atIndex:range.location + i];

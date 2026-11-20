@@ -249,13 +249,17 @@ VM_CATCH_ALL(VMRenderEncoder)
     [_cb recordCommand:^{ vmg_cmd_set_texture(d.vmg, stage, (unsigned)index, v); }];
 }
 - (void)bindSampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(enum vmg_stage)stage {
+    VMSamplerState *s = (VMSamplerState *)sampler;
+    [self bindSampler:sampler index:index stage:stage lodMin:s.lodMin lodMax:s.lodMax];
+}
+
+- (void)bindSampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(enum vmg_stage)stage lodMin:(float)mn lodMax:(float)mx {
     VMDevice *d = _device;
     VMSamplerState *s = (VMSamplerState *)sampler;
-    [_cap sampler:([s isKindOfClass:[VMSamplerState class]] ? s : nil) index:index stage:(int)stage];
+    [_cap sampler:([s isKindOfClass:[VMSamplerState class]] ? s : nil) index:index stage:(int)stage lodMin:mn lodMax:mx];
     if (stage == VMG_FRAGMENT && index < 16) _fragSamplers[index] = [s isKindOfClass:[VMSamplerState class]] ? s : nil;
     if (s) [_cb keepAlive:s];
     vmg_sampler *v = s.vmg;
-    float mn = s.lodMin, mx = s.lodMax;
     [_cb recordCommand:^{ vmg_cmd_set_sampler(d.vmg, stage, (unsigned)index, v, mn, mx); }];
 }
 
@@ -271,7 +275,7 @@ VM_CATCH_ALL(VMRenderEncoder)
     for (NSUInteger k = 0; k < r.length; k++) [self setVertexTexture:t[k] atIndex:r.location + k];
 }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:VMG_VERTEX]; }
-- (void)setVertexSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)mn lodMaxClamp:(float)mx atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:VMG_VERTEX]; }
+- (void)setVertexSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)mn lodMaxClamp:(float)mx atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:VMG_VERTEX lodMin:mn lodMax:mx]; }
 - (void)setVertexSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s withRange:(NSRange)r {
     for (NSUInteger k = 0; k < r.length; k++) [self setVertexSamplerState:s[k] atIndex:r.location + k];
 }
@@ -291,7 +295,7 @@ VM_CATCH_ALL(VMRenderEncoder)
     for (NSUInteger k = 0; k < r.length; k++) [self setFragmentTexture:t[k] atIndex:r.location + k];
 }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:VMG_FRAGMENT]; }
-- (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)mn lodMaxClamp:(float)mx atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:VMG_FRAGMENT]; }
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)mn lodMaxClamp:(float)mx atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:VMG_FRAGMENT lodMin:mn lodMax:mx]; }
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s withRange:(NSRange)r {
     for (NSUInteger k = 0; k < r.length; k++) [self setFragmentSamplerState:s[k] atIndex:r.location + k];
 }
