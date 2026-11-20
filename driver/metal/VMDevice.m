@@ -57,13 +57,16 @@ static unsigned long long VMFeatureProfileValue(void) {
     return profile;
 }
 
-// Capability trace (VMG_CAPTRACE=1 or /private/var/tmp/vmg-captrace present at the process's start): each distinct
+// Capability trace (VMG_CAPTRACE=1 or vmg-captrace in VMCaptureDir() at the process's start): each distinct
 // question a framework asks the device, with the answer, once, on stderr ("vmg: cap"); the selectors are the device
 // queries in QuartzCore's selector references. Also every specialised function's constant values ("vmg: fn"), so the
 // draw trace (pipeline names with the fragment function's address) shows what CoreAnimation asked each shader to do.
 BOOL VMCapTraceOn(void) {
     static int on = -1;
-    if (on < 0) on = getenv("VMG_CAPTRACE") != NULL || access("/private/var/tmp/vmg-captrace", F_OK) == 0;
+    if (on < 0) {
+        on = getenv("VMG_CAPTRACE") != NULL || VMCaptureFile("vmg-captrace");
+        if (on) fprintf(stderr, "vmg: capture trigger files and vmg-stats/ in %s\n", VMCaptureDir());
+    }
     return on;
 }
 

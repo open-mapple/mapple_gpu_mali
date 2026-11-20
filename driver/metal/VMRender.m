@@ -78,9 +78,9 @@ VM_CATCH_ALL(VMRenderEncoder)
             if (o != t && o.vmg == t.vmg && t.memorylessShared) { [t unshareMemoryless]; break; }
         [seen addObject:t];
     }
-    BOOL all = access("/private/var/tmp/vmg-capture-all", F_OK) == 0;
+    BOOL all = VMCapTraceOn() && VMCaptureFile("vmg-capture-all");
     if (VMCapTraceOn() && (desc.colorAttachments[1].texture || all) && VMPassCaptureRoom() &&
-        access("/private/var/tmp/vmg-capture", F_OK) == 0)
+        VMCaptureFile("vmg-capture"))
         _cap = [[VMPassCapture alloc] initWithPass:desc all:all];   // only while the trigger files are there
     for (unsigned i = 0; i < VMG_MAX_COLOR; i++) {
         MTLRenderPassColorAttachmentDescriptor *c = desc.colorAttachments[i];

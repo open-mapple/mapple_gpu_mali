@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Pass capture (with the capability trace on, while /private/var/tmp/vmg-capture exists): a render pass with two or more colour attachments that draws a
-// compressed texture (any pass while /private/var/tmp/vmg-capture-all exists too) is written out whole, for tests/cafetch-replay to rebuild: the attachments, each pipeline's
+// Pass capture (with the capability trace on, while <dir>/vmg-capture exists): a render pass with two or more colour attachments that draws a
+// compressed texture (any pass while <dir>/vmg-capture-all exists too) is written out whole, for tests/cafetch-replay to rebuild: the attachments, each pipeline's
 // descriptor and function constants, every binding and draw in order, the bytes of the buffers each draw has bound
-// and of the compressed textures. At most six passes per process, to VMG_SHM_STATS_DIR/pass-<pid>-<n>/
-// (script.txt, b<n>.bin); writing vmg-capture-all again allows six more.
+// and of the compressed textures. At most six passes per process, to <dir>/vmg-stats/pass-<pid>-<n>/
+// (script.txt, b<n>.bin); writing vmg-capture-all again allows six more. <dir> is VMCaptureDir().
 #import "VMPrivate.h"
 #import <objc/runtime.h>
 #import <stdatomic.h>
@@ -13,10 +13,30 @@
 static const void *const kConstantsKey = &kConstantsKey;
 static _Atomic int written;     // passes this process has written since vmg-capture-all last changed: at most six
 
+// /private/var/tmp/, or the process's own temporary directory where its sandbox keeps it out of /private/var/tmp
+// (WidgetRenderer, poster extensions; where VMG_STDERR=auto writes vmgerr too). Ends in '/'.
+const char *VMCaptureDir(void) {
+    static char dir[PATH_MAX];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (access("/private/var/tmp", W_OK) != 0 && confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) return;
+        strlcpy(dir, "/private/var/tmp/", sizeof dir);
+    });
+    return dir;
+}
+
+BOOL VMCaptureFile(const char *name) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s%s", VMCaptureDir(), name);
+    return access(path, F_OK) == 0;
+}
+
 BOOL VMPassCaptureRoom(void) {
     static _Atomic long armed;  // vmg-capture-all's modification time when the count started
     struct stat st;
-    if (stat("/private/var/tmp/vmg-capture-all", &st) == 0 && st.st_mtime != atomic_load(&armed)) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%svmg-capture-all", VMCaptureDir());
+    if (stat(path, &st) == 0 && st.st_mtime != atomic_load(&armed)) {
         atomic_store(&armed, st.st_mtime);
         atomic_store(&written, 0);
     }
@@ -151,8 +171,9 @@ void VMCaptureSetConstants(id function, NSString *line) {
     if (!_compressed && !_all) return;
     int n = atomic_fetch_add(&written, 1);
     if (n >= 6) return;
-    NSString *dir = [NSString stringWithFormat:@"%s/pass-%d-%d", VMG_SHM_STATS_DIR, getpid(), n];
-    mkdir(VMG_SHM_STATS_DIR, 0777);
+    NSString *stats = [NSString stringWithFormat:@"%svmg-stats", VMCaptureDir()];
+    NSString *dir = [stats stringByAppendingFormat:@"/pass-%d-%d", getpid(), n];
+    mkdir(stats.UTF8String, 0777);
     mkdir(dir.UTF8String, 0777);
     [_script writeToFile:[dir stringByAppendingPathComponent:@"script.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
     for (NSUInteger i = 0; i < _blobs.count; i++)
