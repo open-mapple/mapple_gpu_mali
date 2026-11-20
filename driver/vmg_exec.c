@@ -261,6 +261,39 @@ static void xr_copy(vmg_device *dev, vmg_texture *t, uint8_t *base, size_t bpr, 
     dev->pipe->texture_unmap(dev->pipe, x);
 }
 
+// Format 542 (rgb444_texture): plane 0 is G, plane 1 is (B, R); alpha reads as 1 and is not stored.
+static void rgb444_copy(vmg_device *dev, vmg_texture *t, IOSurfaceRef s, bool to_texture)
+{
+    uint8_t *g = IOSurfaceGetBaseAddressOfPlane(s, 0), *br = IOSurfaceGetBaseAddressOfPlane(s, 1);
+    size_t gbpr = IOSurfaceGetBytesPerRowOfPlane(s, 0), brbpr = IOSurfaceGetBytesPerRowOfPlane(s, 1);
+    uint32_t w = t->res->width0, h = t->res->height0;
+    struct pipe_box box;
+    u_box_2d(0, 0, (int)w, (int)h, &box);
+    if (to_texture) {
+        uint8_t *m = malloc((size_t)w * h * 4);
+        if (!m) return;
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                uint8_t *o = m + ((size_t)y * w + x) * 4;
+                const uint8_t *p = br + y * brbpr + 2 * x;
+                o[0] = p[1]; o[1] = g[y * gbpr + x]; o[2] = p[0]; o[3] = 255;
+            }
+        dev->pipe->texture_subdata(dev->pipe, t->res, 0, PIPE_MAP_WRITE, &box, m, w * 4, 0);
+        free(m);
+        return;
+    }
+    struct pipe_transfer *x = NULL;
+    uint8_t *m = dev->pipe->texture_map(dev->pipe, t->res, 0, PIPE_MAP_READ, &box, &x);
+    if (!m) return;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t i = 0; i < w; i++) {
+            const uint8_t *px = m + y * x->stride + i * 4;
+            uint8_t *p = br + y * brbpr + 2 * i;
+            g[y * gbpr + i] = px[1]; p[0] = px[2]; p[1] = px[0];
+        }
+    dev->pipe->texture_unmap(dev->pipe, x);
+}
+
 // ponytail: converted on the CPU at each change of the surface (seed); a GPU pass if large ones change every frame.
 static void ycbcr_copy_in(vmg_device *dev, vmg_texture *t)
 {
@@ -415,6 +448,8 @@ void vmg_texture_sync(vmg_device *dev, vmg_texture *t, bool to_texture)
     else { dev->stats.copy_out++; dev->stats.copy_out_bytes += bytes; }
     if (t->desc.rotation && s) {
         rotated_copy(dev, t, base, bpr, to_texture);
+    } else if (t->rgb444 && s) {
+        rgb444_copy(dev, t, s, to_texture);
     } else if (vmg_texture_is_xr(t) && s) {
         xr_copy(dev, t, base, bpr, to_texture);
     } else if (to_texture) {

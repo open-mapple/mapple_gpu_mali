@@ -46,6 +46,7 @@ enum pipe_format vmg_pipe_format(unsigned f)
     case MTLPixelFormatRG16Sint: return PIPE_FORMAT_R16G16_SINT;
     case MTLPixelFormatRG16Float: return PIPE_FORMAT_R16G16_FLOAT;
     case MTLPixelFormatRGBA8Unorm: return PIPE_FORMAT_R8G8B8A8_UNORM;
+    case 542: return PIPE_FORMAT_R8G8B8A8_UNORM;   // RGB8_444_2P (RenderBox's '_RB4' surfaces): an RGBA8 texture here
     case MTLPixelFormatRGBA8Unorm_sRGB: return PIPE_FORMAT_R8G8B8A8_SRGB;
     case MTLPixelFormatRGBA8Snorm: return PIPE_FORMAT_R8G8B8A8_SNORM;
     case MTLPixelFormatRGBA8Uint: return PIPE_FORMAT_R8G8B8A8_UINT;

@@ -61,6 +61,7 @@ struct vmg_texture {
     uint32_t surface_id; unsigned plane;
     bool surface_copy;
     bool ycbcr;                       // a two-plane 4:2:0 surface in one RGBA8 texture (vmg_screen.c ycbcr_texture)
+    bool rgb444;                      // a two-plane 4:4:4 RGB surface (format 542) in one RGBA8 texture, copied both ways
     void *surface;                    // IOSurfaceRef of a copied surface texture (retained: a lookup is a kernel call)
     uint32_t surface_seed;            // seed after the last copy (CPU writers bump it at unlock): unchanged = no copy-in
     bool surface_seed_valid;

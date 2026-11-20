@@ -768,9 +768,40 @@ static vmg_texture *ycbcr_texture(vmg_device *dev, const vmg_texture_desc *d, ui
     return t;
 }
 
+// RGB8_444_2P (542): RenderBox's '_RB4' surfaces (widgets, SwiftUI layers), which CoreAnimation samples as 542 too.
+// Plane 0 holds G, plane 1 (B, R) per pixel, full resolution; Apple's GPU reads them as (R, G, B, 1) and writes them
+// back the same way (measured on an M4). An RGBA8 texture here, converted at each copy in and out.
+static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, uint32_t surface_id)
+{
+    IOSurfaceRef s = IOSurfaceLookup(surface_id);
+    if (!s) return NULL;
+    bool ok = IOSurfaceGetPlaneCount(s) == 2 && d->type == VMG_TEX_2D && d->mip_levels <= 1 && d->width && d->height &&
+              IOSurfaceGetBytesPerElementOfPlane(s, 0) == 1 && IOSurfaceGetBytesPerElementOfPlane(s, 1) == 2 &&
+              d->width <= IOSurfaceGetWidthOfPlane(s, 0) && d->height <= IOSurfaceGetHeightOfPlane(s, 0) &&
+              d->width <= IOSurfaceGetWidthOfPlane(s, 1) && d->height <= IOSurfaceGetHeightOfPlane(s, 1);
+    static int logged;
+    if (logged < 16) {
+        logged++;
+        uint32_t f = IOSurfaceGetPixelFormat(s);
+        fprintf(stderr, "vmg: IOSurface %u '%c%c%c%c' %zux%zu as format 542 (texture %ux%u): %s\n", surface_id, f >> 24,
+                (f >> 16) & 0xff, (f >> 8) & 0xff, f & 0xff, IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), d->width,
+                d->height, ok ? "an RGBA8 texture, converted both ways" : "not a two-plane 4:4:4 surface of that size, refused");
+    }
+    struct pipe_resource templ;
+    texture_template(dev, d, &templ);
+    templ.bind &= ~(unsigned)PIPE_BIND_SHARED;
+    struct pipe_resource *res = ok ? dev->screen->resource_create(dev->screen, &templ) : NULL;
+    if (!res) { CFRelease(s); return NULL; }
+    vmg_texture *t = texture_wrap(res, d);
+    t->surface_id = surface_id; t->surface_copy = t->rgb444 = true;
+    t->surface = (void *)s;
+    return t;
+}
+
 vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_desc *d, uint32_t surface_id, unsigned plane)
 {
     if (d->mtl_format == 500 || d->mtl_format == 520 || d->mtl_format == 540) return ycbcr_texture(dev, d, surface_id);
+    if (d->mtl_format == 542) return rgb444_texture(dev, d, surface_id);
     struct pipe_resource templ;
     texture_template(dev, d, &templ);
     if (templ.format == PIPE_FORMAT_NONE) return NULL;
