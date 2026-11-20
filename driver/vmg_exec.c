@@ -623,7 +623,8 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
     fb->width = w;
     fb->height = h;
     fb->layers = (uint16_t)MAX2(pass->layers, 1);
-    fb->samples = (uint8_t)(pass->samples > 1 ? pass->samples : 0);
+    uint32_t fb_samples = vmg_device_sample_count(dev, pass->samples);
+    fb->samples = (uint8_t)(fb_samples > 1 ? fb_samples : 0);
     pipe->set_framebuffer_state(pipe, fb);
     dev->in_pass = true;
     dev->pass_draws = 0;

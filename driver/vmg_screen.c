@@ -391,7 +391,7 @@ vmg_device *vmg_device_create(const char *which, char *error, size_t error_size)
     info->max_texture_cube = 1u << (caps->max_texture_cube_levels ? caps->max_texture_cube_levels - 1 : 13);
     info->max_texture_layers = caps->max_texture_array_layers;
     info->max_samples = 1;
-    for (unsigned s = 8; s > 1; s >>= 1)
+    for (unsigned s = 16; s > 1; s >>= 1)
         if (dev->screen->is_format_supported(dev->screen, PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_TEXTURE_2D, s, s, PIPE_BIND_RENDER_TARGET)) {
             info->max_samples = s;
             break;
@@ -586,7 +586,8 @@ static void texture_template(vmg_device *dev, const vmg_texture_desc *d, struct 
     if (d->type == VMG_TEX_CUBE_ARRAY) layers *= 6;
     templ->array_size = (uint16_t)layers;
     templ->last_level = (uint8_t)(MAX2(d->mip_levels, 1) - 1);
-    templ->nr_samples = templ->nr_storage_samples = (uint8_t)(d->samples > 1 ? d->samples : 0);
+    uint32_t samples = vmg_device_sample_count(dev, d->samples);
+    templ->nr_samples = templ->nr_storage_samples = (uint8_t)(samples > 1 ? samples : 0);
     templ->bind = PIPE_BIND_SAMPLER_VIEW;
     if (d->render_target) templ->bind |= util_format_is_depth_or_stencil(templ->format) ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
     if (d->shader_write) templ->bind |= PIPE_BIND_SHADER_IMAGE;
@@ -1212,6 +1213,15 @@ static vmg_sampler *sampler_create(vmg_device *dev, const vmg_sampler_desc *d)
 }
 
 vmg_sampler *vmg_sampler_create(vmg_device *dev, const vmg_sampler_desc *d) { return sampler_create(dev, d); }
+
+uint32_t vmg_device_sample_count(vmg_device *dev, uint32_t requested)
+{
+    if (requested <= 1) return 1;
+    for (uint32_t s = requested; s <= 16; s++)
+        if (dev->screen->is_format_supported(dev->screen, PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_TEXTURE_2D, s, s, PIPE_BIND_RENDER_TARGET))
+            return s;
+    return requested;
+}
 
 vmg_sampler *vmg_sampler_create_constexpr(vmg_device *dev, uint64_t w)
 {

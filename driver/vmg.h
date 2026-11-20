@@ -47,6 +47,8 @@ typedef struct {
 vmg_device *vmg_device_create(const char *which, char *error, size_t error_size);
 void vmg_device_destroy(vmg_device *dev);
 const vmg_device_info *vmg_device_get_info(vmg_device *dev);
+// The smallest MSAA count the GPU can render at or above `requested` (Mali has no 2x: 2 becomes 4); 1 for <= 1.
+uint32_t vmg_device_sample_count(vmg_device *dev, uint32_t requested);
 // MTLPixelFormat support (VMFormats.m fills the table at start): renderable / filterable / supported at all.
 bool vmg_format_supported(vmg_device *dev, unsigned mtl_format, bool render_target, bool sampler);
 

@@ -387,7 +387,7 @@ typedef struct { uint64_t type; uint32_t subtype; const char *name; } VMTargetDe
 }
 - (NSUInteger)maxThreadgroupMemoryLength { return vmg_device_get_info(_vmg)->max_shared_memory; }
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return vmg_format_supported(_vmg, (MTLPixelFormat)VM_PF_D24S8, YES, NO); }
-- (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1 || (count <= vmg_device_get_info(_vmg)->max_samples && !(count & (count - 1))); }
+- (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1 || (count <= vmg_device_get_info(_vmg)->max_samples && vmg_device_sample_count(_vmg, (uint32_t)count) == count); }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return [self supportsSampleCount:count]; }
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
 - (BOOL)supportsBCTextureCompression { return vmg_format_supported(_vmg, MTLPixelFormatBC1_RGBA, NO, YES); }
