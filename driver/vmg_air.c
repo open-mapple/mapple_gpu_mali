@@ -1296,6 +1296,13 @@ static val *math(T *t, LLVMValueRef inst, const char *name)
 #define IS(s) (!strcmp(o, s))
     if (IS("sin")) r = nir_fsin(b, a[0]);
     else if (IS("cos")) r = nir_fcos(b, a[0]);
+    else if (IS("sincos")) {
+        // air.sincos(x, ptr): returns sin(x) and writes cos(x) through ptr.
+        val *p = value(t, ts_LLVMGetOperand(inst, 1));
+        if (!p || p->kind != V_PTR) FAIL(t, "%s without a pointer", name);
+        if (!store_typed(t, p, vssa(t, fit_lanes(t, nir_fcos(b, a[0]), rt)), rt, a[0]->bit_size / 8)) return NULL;
+        r = nir_fsin(b, a[0]);
+    }
     else if (IS("tan")) r = nir_fdiv(b, nir_fsin(b, a[0]), nir_fcos(b, a[0]));
     else if (IS("asin")) r = nir_atan2(b, a[0], nir_fsqrt(b, nir_fsub(b, nir_imm_floatN_t(b, 1, a[0]->bit_size), nir_fmul(b, a[0], a[0]))));
     else if (IS("acos")) r = nir_atan2(b, nir_fsqrt(b, nir_fsub(b, nir_imm_floatN_t(b, 1, a[0]->bit_size), nir_fmul(b, a[0], a[0]))), a[0]);
