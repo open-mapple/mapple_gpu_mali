@@ -238,7 +238,9 @@ static bool fetch_attrib(eval_ctx *e, unsigned attr, unsigned vertex, uint32_t o
 static inline float F(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static inline uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 
-static uint32_t mask_bits(uint32_t v, unsigned bits) { return bits >= 32 ? v : bits == 1 ? (v != 0) : v & ((1u << bits) - 1); }
+// Booleans are 0/1, so a 1-bit value is bit 0: inot of 1 is ~1, which must read as 0 (a plate's corner select was
+// always taken, and its box shrank to one column).
+static uint32_t mask_bits(uint32_t v, unsigned bits) { return bits >= 32 ? v : v & ((1u << bits) - 1); }
 static int32_t sext(uint32_t v, unsigned bits) { return bits >= 32 ? (int32_t)v : (int32_t)(v << (32 - bits)) >> (32 - bits); }
 
 static bool eval_alu(eval_ctx *e, nir_alu_instr *alu)
