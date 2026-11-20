@@ -330,6 +330,11 @@ VM_CATCH_ALL(VMRenderEncoder)
         i2.indirect = ind.vmg;
         vmg_cmd_draw(d.vmg, &i2);
     }];
+    if (_cap && VMCaptureDraws()) {
+        VMPassCapture *cap = _cap;
+        unsigned k = cap.draws - 1;
+        [_cb recordCommand:^{ [cap readback:d.vmg draw:k]; }];
+    }
     TSMtlStat(TSStatDraws, 1);
 }
 - (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count

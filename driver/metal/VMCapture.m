@@ -4,6 +4,8 @@
 // descriptor and function constants, every binding and draw in order, the bytes of the buffers each draw has bound
 // and of the compressed textures. At most six passes per process, to <dir>/vmg-stats/pass-<pid>-<n>/
 // (script.txt, b<n>.bin); writing vmg-capture-all again allows six more. <dir> is where vmg-capture was found.
+// VMG_CAPTURE_DRAWS=1 (2): also colour attachment 0 (all of them) after every draw, as the GPU left it, into
+// d<draw>-c<attachment>.bin, listed in draws.txt (tests/readback-diff.py compares two such passes).
 #import "VMPrivate.h"
 #import <objc/runtime.h>
 #import <stdatomic.h>
@@ -65,6 +67,15 @@ void VMCaptureSetConstants(id function, NSString *base, NSString *line) {
     NSMutableSet *_pipes;
     struct { __unsafe_unretained id<MTLBuffer> buf; NSUInteger off; } _bufs[2][31];
     BOOL _compressed, _all;
+    VMTexture *_att[8];
+    unsigned _attLevel[8], _attSlice[8], _draws;
+    NSString *_dir;                 // set when written; the per-draw readbacks run later, on the GPU queue
+}
+
+int VMCaptureDraws(void) {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("VMG_CAPTURE_DRAWS") ? atoi(getenv("VMG_CAPTURE_DRAWS")) : 0;
+    return mode;
 }
 
 - (instancetype)initWithPass:(MTLRenderPassDescriptor *)desc all:(BOOL)all {
@@ -83,8 +94,42 @@ void VMCaptureSetConstants(id function, NSString *base, NSString *line) {
          (unsigned long)c.texture.pixelFormat, (unsigned long)c.texture.width, (unsigned long)c.texture.height,
          (unsigned long)c.texture.storageMode, (unsigned long)c.loadAction, (unsigned long)c.storeAction, k.red, k.green,
          k.blue, k.alpha];
+        if ([(id)c.texture isKindOfClass:[VMTexture class]]) {
+            _att[i] = (VMTexture *)c.texture;
+            _attLevel[i] = (unsigned)c.level;
+            _attSlice[i] = (unsigned)c.slice;
+        }
     }
     return self;
+}
+
+- (unsigned)draws { return _draws; }
+
+// GPU queue, after draw k (counted as in the script's draw lines, from 0).
+- (void)readback:(vmg_device *)dev draw:(unsigned)k {
+    if (!_dir) return;
+    NSMutableString *list = [NSMutableString string];
+    for (unsigned i = 0; i < 8; i++) {
+        if (!_att[i] || (i && VMCaptureDraws() < 2)) continue;
+        uint32_t w = 0, h = 0, bpp = 0;
+        const char *fmt = "";
+        void *px = vmg_texture_snapshot(dev, _att[i].vmg, _attLevel[i], _attSlice[i], &w, &h, &bpp, &fmt);
+        if (!px) {
+            [list appendFormat:@"d %u c %u none\n", k, i];
+            continue;
+        }
+        [[NSData dataWithBytesNoCopy:px length:(NSUInteger)w * h * bpp freeWhenDone:YES]
+            writeToFile:[_dir stringByAppendingFormat:@"/d%u-c%u.bin", k, i] atomically:NO];
+        [list appendFormat:@"d %u c %u fmt=%s w=%u h=%u bpp=%u\n", k, i, fmt, w, h, bpp];
+    }
+    NSFileHandle *f = [NSFileHandle fileHandleForWritingAtPath:[_dir stringByAppendingPathComponent:@"draws.txt"]];
+    if (!f) {
+        [[NSFileManager defaultManager] createFileAtPath:[_dir stringByAppendingPathComponent:@"draws.txt"] contents:nil attributes:nil];
+        f = [NSFileHandle fileHandleForWritingAtPath:[_dir stringByAppendingPathComponent:@"draws.txt"]];
+    }
+    [f seekToEndOfFile];
+    [f writeData:[list dataUsingEncoding:NSUTF8StringEncoding]];
+    [f closeFile];
 }
 
 - (unsigned)blob:(NSData *)d {
@@ -179,6 +224,7 @@ void VMCaptureSetConstants(id function, NSString *base, NSString *line) {
     [_script appendFormat:@"draw prim=%u start=%u count=%u instances=%u base_vertex=%d base_instance=%u index=%d index_size=%u\n",
      (unsigned)info.primitive, info.start, info.count, info.instance_count, info.base_vertex, info.base_instance, ib,
      info.index_size];
+    _draws++;
 }
 
 - (void)finish {
@@ -193,6 +239,7 @@ void VMCaptureSetConstants(id function, NSString *base, NSString *line) {
     [_script writeToFile:[dir stringByAppendingPathComponent:@"script.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
     for (NSUInteger i = 0; i < _blobs.count; i++)
         [_blobs[i] writeToFile:[dir stringByAppendingFormat:@"/b%lu.bin", (unsigned long)i] atomically:NO];
+    _dir = dir;
     fprintf(stderr, "vmg: pass captured to %s (%lu blobs)\n", dir.UTF8String, (unsigned long)_blobs.count);
 }
 @end

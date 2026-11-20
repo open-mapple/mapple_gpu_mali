@@ -91,6 +91,11 @@ void vmg_texture_write(vmg_device *dev, vmg_texture *tex, unsigned level, unsign
                        uint32_t z, uint32_t w, uint32_t h, uint32_t d, const void *data, size_t row_pitch, size_t image_pitch);
 void vmg_texture_read(vmg_device *dev, vmg_texture *tex, unsigned level, unsigned slice, uint32_t x, uint32_t y,
                       uint32_t z, uint32_t w, uint32_t h, uint32_t d, void *data, size_t row_pitch, size_t image_pitch);
+// GPU queue: a 2D level/slice as the GPU holds it now (mid-pass too), copied on the GPU into a linear texture first so
+// no CPU read of an AFBC or tiled layout is involved. Fills *w, *h, *bpp (bytes per pixel); a malloc'd buffer, rows
+// packed, or NULL (multisampled, compressed, failed). The pipe format name in *format.
+void *vmg_texture_snapshot(vmg_device *dev, vmg_texture *tex, unsigned level, unsigned slice, uint32_t *w, uint32_t *h,
+                           uint32_t *bpp, const char **format);
 
 // ---- State objects (immutable, any thread) ------------------------------------------------------------------------
 typedef struct {
