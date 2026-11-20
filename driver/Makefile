@@ -57,7 +57,7 @@ $(OUT)/phase3: $(SHIM)/tests/phase2.m $(OUT)/libMappleMetal.dylib
 $(OUT)/phase1 $(OUT)/translate $(OUT)/uploads: $(OUT)/%: $(SHIM)/tests/%.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) -I$(SHIM)/src $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -framework Cocoa -o $@
 
-metal: $(OUT)/libMappleMetal.dylib $(addprefix $(OUT)/,$(SHIM_TESTS)) $(OUT)/compute $(OUT)/fbfetch $(OUT)/cafetch-replay $(OUT)/ca $(OUT)/isatest $(OUT)/bounds $(OUT)/rotation $(OUT)/ycbcr $(OUT)/rgb444 $(OUT)/mips $(OUT)/msaa $(OUT)/oom $(OUT)/xr
+metal: $(OUT)/libMappleMetal.dylib $(addprefix $(OUT)/,$(SHIM_TESTS)) $(OUT)/compute $(OUT)/fbfetch $(OUT)/cafetch-replay $(OUT)/ca $(OUT)/isatest $(OUT)/bounds $(OUT)/rotation $(OUT)/ycbcr $(OUT)/rgb444 $(OUT)/mips $(OUT)/msaa $(OUT)/oom $(OUT)/planetest $(OUT)/xr
 	@$(if $(SHIM_TESTS),:,echo "metal: $(SHIM)/tests is missing, phase1, phase3, translate and uploads not built")
 test-metal: metal
 	@for t in $(SHIM_TESTS); do echo "== $$t (llvmpipe)"; $(OUT)/$$t | tail -2 || exit 1; done
@@ -76,6 +76,8 @@ $(OUT)/rgb444: tests/rgb444.m $(OUT)/libMappleMetal.dylib
 $(OUT)/mips: tests/mips.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
 $(OUT)/msaa: tests/msaa.m $(OUT)/libMappleMetal.dylib
+	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
+$(OUT)/planetest: tests/planetest.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
 $(OUT)/oom: tests/oom.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
