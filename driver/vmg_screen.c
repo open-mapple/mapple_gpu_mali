@@ -62,13 +62,17 @@ static void load_env_file_once(void)
     }
     fclose(f);
     // VMG_STDERR=PATH: the driver's messages of processes whose stderr goes nowhere (backboardd), appended to PATH.
-    // VMG_STDERR=auto: <the process's own temporary directory>/vmgerr, which sandboxed daemons (chronod) may write.
+    // VMG_STDERR=auto: /private/var/tmp/vmgerr.<name>.<pid>, else the same in the process's own temporary directory
+    // (sandboxed processes such as chronod or WidgetRenderer may write only there).
     const char *err = getenv("VMG_STDERR");
     if (err && *err) {
         char path[1024], dir[PATH_MAX] = "";
         if (!strcmp(err, "auto")) {
-            if (!confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) strcpy(dir, "/private/var/tmp/");
-            snprintf(path, sizeof path, "%svmgerr.%s.%d", dir, getprogname(), (int)getpid());
+            snprintf(path, sizeof path, "/private/var/tmp/vmgerr.%s.%d", getprogname(), (int)getpid());
+            FILE *f = fopen(path, "a");
+            if (f) fclose(f);
+            else if (confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir))
+                snprintf(path, sizeof path, "%svmgerr.%s.%d", dir, getprogname(), (int)getpid());
         } else {
             snprintf(path, sizeof path, "%s.%d", err, (int)getpid());
         }
