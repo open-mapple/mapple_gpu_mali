@@ -130,7 +130,12 @@ enum pipe_format vmg_pipe_format(unsigned f)
     case MTLPixelFormatDepth32Float: return PIPE_FORMAT_Z32_FLOAT;
     case MTLPixelFormatStencil8: return PIPE_FORMAT_S8_UINT;
     case (MTLPixelFormat)VM_PF_D24S8: return PIPE_FORMAT_Z24_UNORM_S8_UINT;
-    case MTLPixelFormatDepth32Float_Stencil8: return PIPE_FORMAT_Z32_FLOAT_S8X24_UINT;
+    case MTLPixelFormatDepth32Float_Stencil8: {
+        // VMG_ZS_D24S8=1 (diagnostic): Mali's native packed depth/stencil instead of float depth + separate stencil
+        static int d24 = -1;
+        if (d24 < 0) d24 = getenv("VMG_ZS_D24S8") != NULL;
+        return d24 ? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_Z32_FLOAT_S8X24_UINT;
+    }
     case MTLPixelFormatX32_Stencil8: return PIPE_FORMAT_X32_S8X24_UINT;
     case (MTLPixelFormat)VM_PF_X24S8: return PIPE_FORMAT_X24S8_UINT;
     // YUV formats (video): not handled yet.

@@ -1353,9 +1353,11 @@ static unsigned stencil_op(uint8_t o)
 vmg_dsa *vmg_dsa_create(vmg_device *dev, const vmg_dsa_desc *d)
 {
     struct pipe_depth_stencil_alpha_state s = {0};
+    static int always = -1;   // VMG_DEPTH_ALWAYS=1 (diagnostic): every depth test passes; writes as asked
+    if (always < 0) always = getenv("VMG_DEPTH_ALWAYS") != NULL;
     s.depth_enabled = d->depth_func != 7 || d->depth_write;
     s.depth_writemask = d->depth_write;
-    s.depth_func = compare_of(d->depth_func);
+    s.depth_func = always ? PIPE_FUNC_ALWAYS : compare_of(d->depth_func);
     if (d->stencil) {
         const vmg_stencil_face *f[2] = { &d->front, &d->back };
         for (unsigned i = 0; i < 2; i++) {
