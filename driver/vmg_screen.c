@@ -785,6 +785,15 @@ static vmg_texture *ycbcr_texture(vmg_device *dev, const vmg_texture_desc *d, ui
 // RGB8_444_2P (542): RenderBox's '_RB4' surfaces (widgets, SwiftUI layers), which CoreAnimation samples as 542 too.
 // Plane 0 holds G, plane 1 (B, R) per pixel, full resolution; Apple's GPU reads them as (R, G, B, 1) and writes them
 // back the same way (measured on an M4). An RGBA8 texture here, converted at each copy in and out.
+// Textures copied to and from a surface by the CPU are linear; VMG_COPY_TILED=1 leaves the layout to the driver (as
+// before, for comparisons).
+static unsigned copy_linear(void)
+{
+    static int tiled = -1;
+    if (tiled < 0) tiled = getenv("VMG_COPY_TILED") != NULL;
+    return tiled ? 0 : PIPE_BIND_LINEAR;
+}
+
 static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, uint32_t surface_id)
 {
     IOSurfaceRef s = IOSurfaceLookup(surface_id);
@@ -805,7 +814,7 @@ static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, u
     texture_template(dev, d, &templ);
     // Copied to and from the surface by the CPU: linear. Mapping an AFBC or u-interleaved texture for reading gave back
     // (near) zeros on the phone: the widgets' _RB4 surfaces came out black.
-    templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | PIPE_BIND_LINEAR;
+    templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | copy_linear();
     struct pipe_resource *res = ok ? dev->screen->resource_create(dev->screen, &templ) : NULL;
     if (!res) { CFRelease(s); return NULL; }
     vmg_texture *t = texture_wrap(res, d);
@@ -835,7 +844,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
             fprintf(stderr, "vmg: IOSurface %u bpr %zu height %zu as format %u (texture %ux%u): %s\n", surface_id, bpr, sh,
                     d->mtl_format, templ.width0, templ.height0, fits ? "copied as half floats" : "larger than the surface, refused");
         }
-        templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | PIPE_BIND_LINEAR;
+        templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | copy_linear();
         struct pipe_resource *r = fits ? dev->screen->resource_create(dev->screen, &templ) : NULL;
         if (!r) { CFRelease(s); return NULL; }
         vmg_texture *t = texture_wrap(r, d);
@@ -860,7 +869,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
         const char *how = "larger than the surface, refused";
         char buf[64];
         if (fits) {
-            templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | PIPE_BIND_LINEAR;
+            templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | copy_linear();
             res = dev->screen->resource_create(dev->screen, &templ);
             if (!res) { CFRelease(s); return NULL; }
             t = texture_wrap(res, d);
@@ -1178,6 +1187,43 @@ void vmg_texture_read(vmg_device *dev, vmg_texture *t, unsigned level, unsigned 
             }
         }
     dev->pipe->texture_unmap(dev->pipe, xfer);
+}
+
+void *vmg_texture_snapshot(vmg_device *dev, vmg_texture *t, unsigned level, unsigned slice, uint32_t *w, uint32_t *h,
+                           uint32_t *bpp, const char **format)
+{
+    struct pipe_resource *src = t->res;
+    if (src->nr_samples > 1 || util_format_is_compressed(src->format)) return NULL;
+    unsigned l = t->first_level + level;
+    struct pipe_resource templ = {0};
+    templ.target = PIPE_TEXTURE_2D;
+    templ.format = src->format;
+    templ.width0 = u_minify(src->width0, l);
+    templ.height0 = (uint16_t)u_minify(src->height0, l);
+    templ.depth0 = templ.array_size = 1;
+    templ.usage = PIPE_USAGE_STAGING;
+    templ.bind = PIPE_BIND_LINEAR | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+    struct pipe_resource *dst = dev->screen->resource_create(dev->screen, &templ);
+    if (!dst) return NULL;
+    struct pipe_box box;
+    u_box_2d_zslice(0, 0, (int)layer_of(t, slice, 0), (int)templ.width0, (int)templ.height0, &box);
+    dev->pipe->resource_copy_region(dev->pipe, dst, 0, 0, 0, 0, src, l, &box);
+    *w = templ.width0; *h = templ.height0;
+    *bpp = util_format_get_blocksize(templ.format);
+    *format = util_format_short_name(templ.format);
+    uint8_t *out = malloc((size_t)*w * *h * *bpp);
+    struct pipe_transfer *x = NULL;
+    u_box_2d(0, 0, (int)*w, (int)*h, &box);
+    const uint8_t *m = out ? dev->pipe->texture_map(dev->pipe, dst, 0, PIPE_MAP_READ, &box, &x) : NULL;
+    if (m) {
+        for (uint32_t y = 0; y < *h; y++) memcpy(out + (size_t)y * *w * *bpp, m + (size_t)y * x->stride, (size_t)*w * *bpp);
+        dev->pipe->texture_unmap(dev->pipe, x);
+    } else {
+        free(out);
+        out = NULL;
+    }
+    pipe_resource_reference(&dst, NULL);
+    return out;
 }
 
 // ---- Samplers and depth/stencil -------------------------------------------------------------------------------------
