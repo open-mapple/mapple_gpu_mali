@@ -817,6 +817,12 @@ static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, u
     templ.bind = (templ.bind & ~(unsigned)PIPE_BIND_SHARED) | copy_linear();
     struct pipe_resource *res = ok ? dev->screen->resource_create(dev->screen, &templ) : NULL;
     if (!res) { CFRelease(s); return NULL; }
+    if (logged <= 16 && dev->screen->resource_get_param) {
+        uint64_t mod = 0;
+        dev->screen->resource_get_param(dev->screen, dev->pipe, res, 0, 0, 0, PIPE_RESOURCE_PARAM_MODIFIER, 0, &mod);
+        fprintf(stderr, "vmg: IOSurface %u texture layout: modifier 0x%llx%s\n", surface_id, (unsigned long long)mod,
+                mod == 0 ? " (linear)" : "");
+    }
     vmg_texture *t = texture_wrap(res, d);
     t->surface_id = surface_id; t->surface_copy = t->rgb444 = true;
     t->surface = (void *)s;
