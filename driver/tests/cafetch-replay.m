@@ -6,6 +6,7 @@
 //   mask0=M mask1=M   every pipeline's write mask on attachment 0 / 1     blend0=0|1 blend1=0|1   blending off/on
 //   c1=private        attachment 1 private instead of memoryless          store1=1  attachment 1 stored
 //   fmt542=N          pixel format N wherever format 542 (RenderBox's _RB4 RGB8_444_2P) appears: the Mac reads none back
+//   nodss=1           depth/stencil states not applied (the depth/stencil attachment, if captured, still is)
 //   split             a new encoder (load, store) before every draw       draws=N   only the first N draws
 //   tex=grey          every texture without bytes filled with mid grey (default: a gradient)
 //   astc=gradient     ASTC textures replaced by a BGRA8 gradient of their size (llvmpipe on the Mac decodes no ASTC)
@@ -113,7 +114,25 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSArray<NSString *> *w = [l componentsSeparatedByString:@" "];
         if (w.count < 2) continue;
         NSDictionary *d = kv(w, 1);
-        if ([w[0] isEqualToString:@"att"]) {
+        if ([w[0] isEqualToString:@"zs"] && w.count > 2) {
+            // the depth/stencil attachment (one texture when same=1); private: nothing reads it back
+            BOOL depth = [w[1] isEqualToString:@"depth"];
+            id<MTLTexture> t = !depth && [d[@"same"] boolValue] ? rp.depthAttachment.texture : nil;
+            if (!t) {
+                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:[d[@"fmt"] integerValue]
+                    width:[d[@"w"] integerValue] height:[d[@"h"] integerValue] mipmapped:NO];
+                td.usage = MTLTextureUsageRenderTarget;
+                td.storageMode = MTLStorageModePrivate;
+                t = [dev newTextureWithDescriptor:td];
+            }
+            MTLRenderPassAttachmentDescriptor *a = depth ? rp.depthAttachment : rp.stencilAttachment;
+            a.texture = t;
+            a.loadAction = (MTLLoadAction)[d[@"load"] integerValue];
+            a.storeAction = MTLStoreActionDontCare;
+            if (depth) rp.depthAttachment.clearDepth = [d[@"clear"] doubleValue];
+            else rp.stencilAttachment.clearStencil = (uint32_t)[d[@"clear"] integerValue];
+            printf("%s attachment: format %s %s\n", depth ? "depth" : "stencil", [d[@"fmt"] UTF8String], t ? "" : "NOT MADE");
+        } else if ([w[0] isEqualToString:@"att"]) {
             unsigned i = (unsigned)w[1].intValue;
             NSInteger af = [d[@"fmt"] integerValue];
             if (af == 542 && ov[@"fmt542"]) af = ov[@"fmt542"].integerValue;
@@ -216,6 +235,29 @@ int main(int argc, char **argv) { @autoreleasepool {
             [e setTriangleFillMode:w[3].integerValue];
         } else if ([op isEqualToString:@"blendcolor"] && w.count >= 5) {
             [e setBlendColorRed:w[1].floatValue green:w[2].floatValue blue:w[3].floatValue alpha:w[4].floatValue];
+        } else if ([op isEqualToString:@"dss"] && w.count > 2 && !ov[@"nodss"]) {
+            // depth/stencil state (captures before this field have only the label: nothing to apply)
+            NSDictionary *k = kv(w, 2);
+            MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
+            dd.depthCompareFunction = (MTLCompareFunction)[k[@"depth"] integerValue];
+            dd.depthWriteEnabled = [k[@"dwrite"] boolValue];
+            MTLStencilDescriptor *(^face)(NSString *) = ^MTLStencilDescriptor *(NSString *s) {
+                NSArray<NSString *> *v = [s componentsSeparatedByString:@","];
+                if (v.count != 6) return nil;
+                MTLStencilDescriptor *f = [MTLStencilDescriptor new];
+                f.stencilCompareFunction = (MTLCompareFunction)v[0].integerValue;
+                f.stencilFailureOperation = (MTLStencilOperation)v[1].integerValue;
+                f.depthFailureOperation = (MTLStencilOperation)v[2].integerValue;
+                f.depthStencilPassOperation = (MTLStencilOperation)v[3].integerValue;
+                f.readMask = (uint32_t)v[4].integerValue;
+                f.writeMask = (uint32_t)v[5].integerValue;
+                return f;
+            };
+            dd.frontFaceStencil = face(k[@"front"]);
+            dd.backFaceStencil = face(k[@"back"]);
+            [e setDepthStencilState:[dev newDepthStencilStateWithDescriptor:dd]];
+        } else if ([op isEqualToString:@"sref"] && w.count > 2) {
+            [e setStencilFrontReferenceValue:(uint32_t)w[1].integerValue backReferenceValue:(uint32_t)w[2].integerValue];
         } else if ([op isEqualToString:@"buf"] && w.count >= 4) {
             NSData *b = blob(kv(w, 3)[@"blob"]);
             if (!b.length) continue;

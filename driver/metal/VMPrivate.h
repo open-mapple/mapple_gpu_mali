@@ -227,6 +227,7 @@ void TSMtlInstallLayerTuning(void);
 
 @interface VMDepthStencilState : _MTLDepthStencilState <MTLDepthStencilState>
 @property (readonly) vmg_dsa *vmg;
+@property (readonly) MTLDepthStencilDescriptor *desc;
 @end
 
 // One line on stderr (backboardd's goes to the console) about a compressed texture's use; at most 256 per process.

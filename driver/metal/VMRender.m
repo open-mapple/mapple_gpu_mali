@@ -187,7 +187,16 @@ VM_CATCH_ALL(VMRenderEncoder)
 }
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state {
     VMDepthStencilState *s = (VMDepthStencilState *)state;
-    if (_cap) [_cap line:[NSString stringWithFormat:@"dss %@", s.label ?: @"-"]];
+    if (_cap) {
+        MTLDepthStencilDescriptor *e = s.desc;
+        NSString *(^face)(MTLStencilDescriptor *) = ^NSString *(MTLStencilDescriptor *f) {
+            return f ? [NSString stringWithFormat:@"%lu,%lu,%lu,%lu,%u,%u", (unsigned long)f.stencilCompareFunction,
+                        (unsigned long)f.stencilFailureOperation, (unsigned long)f.depthFailureOperation,
+                        (unsigned long)f.depthStencilPassOperation, f.readMask, f.writeMask] : @"-";
+        };
+        [_cap line:[NSString stringWithFormat:@"dss %@ depth=%lu dwrite=%d front=%@ back=%@", s.label ?: @"-",
+                    (unsigned long)e.depthCompareFunction, e.depthWriteEnabled, face(e.frontFaceStencil), face(e.backFaceStencil)]];
+    }
     [_cb keepAlive:s];
     VMDevice *d = _device;
     vmg_dsa *dsa = s.vmg;
@@ -195,6 +204,7 @@ VM_CATCH_ALL(VMRenderEncoder)
 }
 - (void)setStencilReferenceValue:(uint32_t)v { [self setStencilFrontReferenceValue:v backReferenceValue:v]; }
 - (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back {
+    if (_cap) [_cap line:[NSString stringWithFormat:@"sref %u %u", front, back]];
     VMDevice *d = _device;
     [_cb recordCommand:^{ vmg_cmd_set_stencil_ref(d.vmg, front, back); }];
 }

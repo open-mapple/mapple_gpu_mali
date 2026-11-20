@@ -542,7 +542,6 @@ VM_CATCH_ALL(VMSamplerState)
 @end
 
 @implementation VMDepthStencilState {
-    MTLDepthStencilDescriptor *_desc;
     VMDevice *_vmDevice;
 }
 VM_CATCH_ALL(VMDepthStencilState)

@@ -94,12 +94,23 @@ int VMCaptureDraws(void) {
          (unsigned long)c.texture.pixelFormat, (unsigned long)c.texture.width, (unsigned long)c.texture.height,
          (unsigned long)c.texture.storageMode, (unsigned long)c.loadAction, (unsigned long)c.storeAction, k.red, k.green,
          k.blue, k.alpha];
-        if ([(id)c.texture isKindOfClass:[VMTexture class]]) {
+        if ([(id)c.texture isKindOfClass:[VMTexture class]] && i < 8) {
             _att[i] = (VMTexture *)c.texture;
             _attLevel[i] = (unsigned)c.level;
             _attSlice[i] = (unsigned)c.slice;
         }
     }
+    MTLRenderPassDepthAttachmentDescriptor *z = desc.depthAttachment;
+    MTLRenderPassStencilAttachmentDescriptor *st = desc.stencilAttachment;
+    if (z.texture)
+        [_script appendFormat:@"zs depth fmt=%lu w=%lu h=%lu storage=%lu load=%lu store=%lu clear=%g\n",
+         (unsigned long)z.texture.pixelFormat, (unsigned long)z.texture.width, (unsigned long)z.texture.height,
+         (unsigned long)z.texture.storageMode, (unsigned long)z.loadAction, (unsigned long)z.storeAction, z.clearDepth];
+    if (st.texture)
+        [_script appendFormat:@"zs stencil fmt=%lu w=%lu h=%lu storage=%lu load=%lu store=%lu clear=%u same=%d\n",
+         (unsigned long)st.texture.pixelFormat, (unsigned long)st.texture.width, (unsigned long)st.texture.height,
+         (unsigned long)st.texture.storageMode, (unsigned long)st.loadAction, (unsigned long)st.storeAction, st.clearStencil,
+         st.texture == z.texture];
     return self;
 }
 
