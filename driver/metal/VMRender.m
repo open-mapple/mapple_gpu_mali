@@ -38,7 +38,36 @@ static void VMAttachment(vmg_attachment *out, MTLRenderPassAttachmentDescriptor 
     out->store = VMStore(a.storeAction);
 }
 
+// VMG_PASS_SCALE=<prefix>=<scale> (e.g. fluidity::=0.5): a pass with a pipeline whose function names start with the
+// prefix is drawn at that fraction of its size and scaled up at its end (vmg_pass_desc.scale). Off unless set; the
+// file vmg-pass-scale-off (trigger directories as the capture's) turns it off while it exists. The encoder decides
+// when it ends; the pass starts on the GPU queue after that.
+@interface VMPassScale : NSObject { @public float value; }
+@end
+@implementation VMPassScale
+@end
+
+static NSString *gScalePrefix;
+static float gScale;
+static void VMPassScaleInit(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *e = getenv("VMG_PASS_SCALE");
+        const char *eq = e ? strrchr(e, '=') : NULL;
+        float v = eq ? (float)atof(eq + 1) : 0;
+        if (eq && eq != e && v >= 0.2f && v < 1) {
+            gScalePrefix = [[NSString alloc] initWithBytes:e length:(NSUInteger)(eq - e) encoding:NSUTF8StringEncoding];
+            gScale = v;
+        }
+    });
+}
+static BOOL VMNamesMatchScale(NSString *names) {
+    return [names hasPrefix:gScalePrefix] || [names rangeOfString:[@"/" stringByAppendingString:gScalePrefix]].location != NSNotFound;
+}
+
 @implementation VMRenderEncoder {
+    VMPassScale *_scale;
+    BOOL _scaleHit;
     VMDevice *_device;
     VMCommandBuffer *_cb;
     VMRenderPipelineState *_pipeline;
@@ -106,12 +135,20 @@ VM_CATCH_ALL(VMRenderEncoder)
     pass.visibility = vis.vmg;
     for (id k in keep) [cb keepAlive:k];
     VMDevice *d = _device;
-    [cb recordCommand:^{ vmg_cmd_begin_pass(d.vmg, &pass); }];
+    VMPassScaleInit();
+    if (gScale > 0) _scale = [VMPassScale new];
+    VMPassScale *scale = _scale;
+    [cb recordCommand:^{
+        vmg_pass_desc p = pass;
+        p.scale = scale ? scale->value : 0;
+        vmg_cmd_begin_pass(d.vmg, &p);
+    }];
     TSMtlStat(TSStatPasses, 1);
     return self;
 }
 
 - (void)endEncoding {
+    if (_scale) _scale->value = _scaleHit && !VMCaptureFile("vmg-pass-scale-off") ? gScale : 0;
     [_cap finish];
     _cap = nil;
     VMDevice *d = _device;
@@ -129,6 +166,7 @@ VM_CATCH_ALL(VMRenderEncoder)
     }
     VMRenderPipelineState *p = (VMRenderPipelineState *)state;
     _pipeline = p;
+    if (_scale && VMNamesMatchScale(p.functionNames)) _scaleHit = YES;
     [_cap pipeline:p];
     [_cb keepAlive:p];
     if (!p.vmg) return;

@@ -573,9 +573,124 @@ void vmg_stats_take(vmg_device *dev, vmg_cb_stats *out)
     memset(&dev->stats, 0, sizeof dev->stats);
 }
 
+// Scaled passes (vmg_pass_desc.scale).
+static bool pass_scalable(const vmg_pass_desc *p)
+{
+    if (p->depth.texture || p->stencil.texture || p->visibility || p->samples > 1) return false;
+    unsigned n = 0;
+    for (unsigned i = 0; i < VMG_MAX_COLOR; i++) {
+        const vmg_attachment *a = &p->color[i];
+        const vmg_texture *t = a->texture;
+        if (!t) continue;
+        if (a->load == VMG_LOAD_LOAD || a->resolve || a->level || a->slice || a->depth_plane || t->first_level ||
+            t->first_layer || t->res->target != PIPE_TEXTURE_2D || t->res->nr_samples > 1 || t->ycbcr || t->rgb444 ||
+            t->desc.rotation || vmg_texture_is_xr(t) || util_format_is_pure_integer(t->format) ||
+            t->res->width0 < 64 || t->res->height0 < 64)
+            return false;
+        n++;
+    }
+    return n != 0;
+}
+
+static vmg_texture *scaled_target(vmg_device *dev, const vmg_texture *like, uint32_t w, uint32_t h)
+{
+    for (struct vmg_scaled *s = dev->scaled; s; s = s->next)
+        if (!s->busy && s->tex->format == like->format && s->tex->res->width0 == w && s->tex->res->height0 == h &&
+            s->tex->desc.memoryless == like->desc.memoryless && s->tex->mtl_format == like->mtl_format) {
+            s->busy = true;
+            return s->tex;
+        }
+    vmg_texture_desc d = {0};
+    d.type = VMG_TEX_2D;
+    d.mtl_format = like->mtl_format;
+    d.width = w;
+    d.height = h;
+    d.depth = d.array_length = d.mip_levels = d.samples = 1;
+    d.render_target = true;
+    d.memoryless = like->desc.memoryless;
+    vmg_texture *t = vmg_texture_create(dev, &d);
+    struct vmg_scaled *s = t ? calloc(1, sizeof *s) : NULL;
+    if (!s) {
+        if (t) vmg_texture_release(dev, t);
+        return NULL;
+    }
+    s->tex = t;
+    s->busy = true;
+    s->next = dev->scaled;
+    dev->scaled = s;
+    return t;
+}
+
+static void scaled_release(vmg_device *dev, vmg_texture *t)
+{
+    for (struct vmg_scaled *s = dev->scaled; s; s = s->next)
+        if (s->tex == t) s->busy = false;
+}
+
+void vmg_scaled_destroy(vmg_device *dev)
+{
+    while (dev->scaled) {
+        struct vmg_scaled *s = dev->scaled;
+        dev->scaled = s->next;
+        vmg_texture_release(dev, s->tex);
+        free(s);
+    }
+}
+
+// The end of a scaled pass: what the pass stores goes up into the real attachments.
+static void scaled_pass_upscale(vmg_device *dev)
+{
+    struct pipe_context *pipe = dev->pipe;
+    for (unsigned i = 0; i < VMG_MAX_COLOR; i++) {
+        const vmg_attachment *r = &dev->scale_real[i], *s = &dev->pass.color[i];
+        if (!r->texture || !s->texture) continue;
+        if (r->store != VMG_STORE_STORE && r->store != VMG_STORE_STORE_RESOLVE) continue;
+        struct pipe_blit_info b = {0};
+        b.src.resource = s->texture->res;
+        b.src.format = s->texture->format;
+        u_box_2d(0, 0, (int)s->texture->res->width0, (int)s->texture->res->height0, &b.src.box);
+        b.dst.resource = r->texture->res;
+        b.dst.format = r->texture->format;
+        u_box_2d(0, 0, (int)r->texture->res->width0, (int)r->texture->res->height0, &b.dst.box);
+        b.mask = PIPE_MASK_RGBA;
+        b.filter = PIPE_TEX_FILTER_LINEAR;
+        pipe->blit(pipe, &b);
+        vmg_texture_written(dev, r->texture);
+    }
+}
+
 void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
 {
     dev->stats.passes++;
+    vmg_pass_desc scaled_desc;
+    float scale = pass->scale, pending_sx = 0, pending_sy = 0;
+    dev->pass_sx = dev->pass_sy = 0;
+    if (scale > 0 && scale < 1 && pass_scalable(pass)) {
+        scaled_desc = *pass;
+        bool ok = true;
+        for (unsigned i = 0; i < VMG_MAX_COLOR && ok; i++) {
+            const vmg_texture *t = pass->color[i].texture;
+            if (!t) continue;
+            uint32_t w = MAX2((uint32_t)ceilf(t->res->width0 * scale), 1u), h = MAX2((uint32_t)ceilf(t->res->height0 * scale), 1u);
+            vmg_texture *s = scaled_target(dev, t, w, h);
+            if (!s) ok = false;
+            else scaled_desc.color[i].texture = s;
+        }
+        if (ok) {
+            for (unsigned i = 0; i < VMG_MAX_COLOR; i++) {
+                dev->scale_real[i] = pass->color[i];
+                if (pass->color[i].texture && pending_sx == 0) {
+                    pending_sx = (float)scaled_desc.color[i].texture->res->width0 / (float)pass->color[i].texture->res->width0;
+                    pending_sy = (float)scaled_desc.color[i].texture->res->height0 / (float)pass->color[i].texture->res->height0;
+                }
+            }
+            pass = &scaled_desc;
+            dev->stats.scaled_passes++;
+        } else {
+            for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
+                if (scaled_desc.color[i].texture != pass->color[i].texture) scaled_release(dev, scaled_desc.color[i].texture);
+        }
+    }
     struct pipe_context *pipe = dev->pipe;
     dev->pass = *pass;
     static int trace_draw = -1;   // VMG_TRACE_DRAW=1: every pass (attachments, load/store) and draw (shader, blend)
@@ -636,6 +751,8 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
     dev->scissor.maxx = (uint16_t)w;
     dev->scissor.maxy = (uint16_t)h;
     pipe->set_scissor_states(pipe, 0, 1, &dev->scissor);
+    dev->pass_sx = pending_sx;
+    dev->pass_sy = pending_sy;
     uint32_t samples = 1;
     for (unsigned i = 0; i < ncb; i++) if (pass->color[i].texture) samples = MAX2(samples, (uint32_t)MAX2(pass->color[i].texture->res->nr_samples, 1));
     dev->pass.samples = samples;
@@ -676,6 +793,7 @@ void vmg_cmd_end_pass(vmg_device *dev)
 {
     struct pipe_context *pipe = dev->pipe;
     end_visibility(dev);
+    if (dev->pass_sx > 0) scaled_pass_upscale(dev);
     const vmg_pass_desc *pass = &dev->pass;
     // Resolves.
     const vmg_attachment *atts[VMG_MAX_COLOR + 2];
@@ -713,6 +831,11 @@ void vmg_cmd_end_pass(vmg_device *dev)
             (a->texture->desc.memoryless || (!keep_dontcare && !a->texture->surface_id && !a->texture->buffer)))
             pipe->invalidate_resource(pipe, a->texture->res);
         else vmg_texture_written(dev, a->texture);
+    }
+    if (dev->pass_sx > 0) {
+        for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
+            if (dev->pass.color[i].texture) scaled_release(dev, dev->pass.color[i].texture);
+        dev->pass_sx = dev->pass_sy = 0;
     }
     dev->in_pass = false;
     // Neutral state: the pipeline objects of this pass may be released (on this queue) before the next one.
@@ -754,11 +877,12 @@ void vmg_cmd_set_render_pipeline(vmg_device *dev, vmg_render_pipeline *p)
 void vmg_cmd_set_viewport(vmg_device *dev, const vmg_viewport *vp)
 {
     struct pipe_viewport_state *v = &dev->viewport;
-    v->scale[0] = (float)(vp->w * 0.5);
-    v->scale[1] = (float)(-vp->h * 0.5);
+    double sx = dev->pass_sx > 0 ? dev->pass_sx : 1, sy = dev->pass_sy > 0 ? dev->pass_sy : 1;   // a scaled pass
+    v->scale[0] = (float)(vp->w * sx * 0.5);
+    v->scale[1] = (float)(-vp->h * sy * 0.5);
     v->scale[2] = (float)(vp->zfar - vp->znear);
-    v->translate[0] = (float)(vp->x + vp->w * 0.5);
-    v->translate[1] = (float)(vp->y + vp->h * 0.5);
+    v->translate[0] = (float)((vp->x + vp->w * 0.5) * sx);
+    v->translate[1] = (float)((vp->y + vp->h * 0.5) * sy);
     v->translate[2] = (float)vp->znear;
     v->swizzle_x = PIPE_VIEWPORT_SWIZZLE_POSITIVE_X;
     v->swizzle_y = PIPE_VIEWPORT_SWIZZLE_POSITIVE_Y;
@@ -769,6 +893,13 @@ void vmg_cmd_set_viewport(vmg_device *dev, const vmg_viewport *vp)
 
 void vmg_cmd_set_scissor(vmg_device *dev, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
+    if (dev->pass_sx > 0) {   // a scaled pass: the rectangle grows to the pixels it touches
+        uint32_t x1 = (uint32_t)ceil((x + w) * dev->pass_sx), y1 = (uint32_t)ceil((y + h) * dev->pass_sy);
+        x = (uint32_t)floor(x * dev->pass_sx);
+        y = (uint32_t)floor(y * dev->pass_sy);
+        w = x1 - x;
+        h = y1 - y;
+    }
     dev->scissor.minx = (uint16_t)MIN2(x, dev->fb.width);
     dev->scissor.miny = (uint16_t)MIN2(y, dev->fb.height);
     dev->scissor.maxx = (uint16_t)MIN2(x + w, dev->fb.width);

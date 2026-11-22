@@ -231,6 +231,10 @@ typedef struct {
     vmg_attachment depth, stencil;
     uint32_t width, height, layers, samples;      // framebuffer size when there is no attachment
     vmg_resource *visibility;                     // visibility result buffer (or NULL)
+    // 0 or 1: drawn at full size. Below 1: drawn at that fraction of its size into transient targets, scaled up
+    // (bilinear) into the colour attachments at the end; only for passes that load nothing, resolve nothing and have no
+    // depth/stencil (otherwise drawn at full size).
+    float scale;
 } vmg_pass_desc;
 
 void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass);
@@ -303,6 +307,7 @@ typedef struct {
     uint64_t copy_in_bytes, copy_out_bytes;
     uint32_t bounded_draws, clear_draws;    // P4: draws given a scissor from their vertices; P5: draws made pipe->clear
     uint64_t bounded_px;                    // P4: pixels those scissors removed from the draws' areas
+    uint32_t scaled_passes;                 // passes drawn at a fraction of their size (vmg_pass_desc.scale)
 } vmg_cb_stats;
 void vmg_stats_take(vmg_device *dev, vmg_cb_stats *out);
 // timeout_ns: 0 = poll; UINT64_MAX = forever. Returns true when signalled.

@@ -8,6 +8,8 @@
 //   fmt542=N          pixel format N wherever format 542 (RenderBox's _RB4 RGB8_444_2P) appears: the Mac reads none back
 //   nodss=1           depth/stencil states not applied (the depth/stencil attachment, if captured, still is)
 //   split             a new encoder (load, store) before every draw       draws=N   only the first N draws
+//   scale=S           the pass drawn at S (0.2..1) of its size and scaled up with a bilinear draw, as VMG_PASS_SCALE does in
+//                     the driver (here on any device, so dev=mac gives the look of it; OUT.ppm is the scaled-up picture)
 //   tex=grey          every texture without bytes filled with mid grey (default: a gradient)
 //   astc=gradient     ASTC textures replaced by a BGRA8 gradient of their size (llvmpipe on the Mac decodes no ASTC)
 //   dev=mac           drawn on the Mac's GPU instead of this driver (the reference; it decodes ASTC)
@@ -73,6 +75,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSString *dir = @(argv[1]), *libPath = @(argv[2]);
     NSMutableDictionary<NSString *, NSString *> *ov = [NSMutableDictionary dictionary];
     const char *ppm = NULL;
+    float scale = 1;
     for (int i = 3; i < argc; i++) {
         NSString *a = @(argv[i]);
         NSRange r = [a rangeOfString:@"="];
@@ -80,6 +83,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         else if ([a isEqualToString:@"split"]) ov[@"split"] = @"1";
         else ppm = argv[i];
     }
+    if (ov[@"scale"]) scale = MIN(MAX(ov[@"scale"].floatValue, 0.2f), 1.0f);
     NSString *script = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"script.txt"]
                                                  encoding:NSUTF8StringEncoding error:nil];
     if (!script) { printf("%s: no script.txt\n", argv[1]); return 1; }
@@ -89,6 +93,10 @@ int main(int argc, char **argv) { @autoreleasepool {
         : [dev newLibraryWithSource:[NSString stringWithContentsOfFile:libPath encoding:NSUTF8StringEncoding error:nil]
                             options:nil error:&err];
     if (!lib) { printf("library: %s\n", err.description.UTF8String); return 1; }
+    if (scale < 1 && ([script containsString:@" load=1 "] || [script containsString:@"zs "])) {
+        printf("scale ignored: the pass loads an attachment or has depth/stencil (the driver draws such passes at full size)\n");
+        scale = 1;
+    }
     NSData *(^blob)(NSString *) = ^NSData *(NSString *n) {
         return [NSData dataWithContentsOfFile:[dir stringByAppendingFormat:@"/b%@.bin", n]];
     };
@@ -97,6 +105,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSArray<NSString *> *lines = [script componentsSeparatedByString:@"\n"];
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     id<MTLTexture> att[8] = {nil};
+    NSUInteger fullW = 0, fullH = 0;   // attachment 0's captured size (scale=)
     NSMutableDictionary<NSString *, MTLRenderPipelineDescriptor *> *pd = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *vconst = [NSMutableDictionary dictionary], *fconst = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *vbase = [NSMutableDictionary dictionary], *fbase = [NSMutableDictionary dictionary];
@@ -140,6 +149,11 @@ int main(int argc, char **argv) { @autoreleasepool {
                 width:[d[@"w"] integerValue] height:[d[@"h"] integerValue] mipmapped:NO];
             td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
             td.storageMode = (MTLStorageMode)[d[@"storage"] integerValue];
+            if (i == 0) { fullW = td.width; fullH = td.height; }
+            if (scale < 1) {
+                td.width = MAX((NSUInteger)ceil(td.width * scale), 1);
+                td.height = MAX((NSUInteger)ceil(td.height * scale), 1);
+            }
             if (i == 1 && [ov[@"c1"] isEqualToString:@"private"]) td.storageMode = MTLStorageModePrivate;
             if (i == 0) td.storageMode = MTLStorageModeShared;        // read back
             att[i] = [dev newTextureWithDescriptor:td];
@@ -376,6 +390,38 @@ int main(int argc, char **argv) { @autoreleasepool {
     [cb waitUntilCompleted];
     if (cb.error) { printf("command buffer: %s\n", cb.error.description.UTF8String); return 1; }
     id<MTLTexture> out = att[0];
+    if (scale < 1) {   // up to the captured size, bilinear
+        static NSString *const up = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            "struct V { float4 p [[position]]; float2 uv; };\n"
+            "vertex V upv(uint v [[vertex_id]]) { float2 q = float2((v << 1) & 2, v & 2); V o; o.p = float4(q * 2 - 1, 0, 1); o.uv = float2(q.x, 1 - q.y); return o; }\n"
+            "fragment float4 upf(V i [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear, address::clamp_to_edge); return t.sample(s, i.uv); }\n";
+        id<MTLLibrary> ul = [dev newLibraryWithSource:up options:nil error:&err];
+        MTLRenderPipelineDescriptor *pu = [MTLRenderPipelineDescriptor new];
+        pu.vertexFunction = [ul newFunctionWithName:@"upv"];
+        pu.fragmentFunction = [ul newFunctionWithName:@"upf"];
+        pu.colorAttachments[0].pixelFormat = out.pixelFormat;
+        id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pu error:&err];
+        MTLTextureDescriptor *fd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:out.pixelFormat
+            width:fullW height:fullH mipmapped:NO];
+        fd.usage = MTLTextureUsageRenderTarget;
+        fd.storageMode = MTLStorageModeShared;
+        id<MTLTexture> full = [dev newTextureWithDescriptor:fd];
+        MTLRenderPassDescriptor *fp = [MTLRenderPassDescriptor renderPassDescriptor];
+        fp.colorAttachments[0].texture = full;
+        fp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        fp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> ub = [[dev newCommandQueue] commandBuffer];
+        id<MTLRenderCommandEncoder> ue = [ub renderCommandEncoderWithDescriptor:fp];
+        [ue setRenderPipelineState:ps];
+        [ue setFragmentTexture:out atIndex:0];
+        [ue drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [ue endEncoding];
+        [ub commit];
+        [ub waitUntilCompleted];
+        printf("scaled by %.2f: %lux%lu up to %lux%lu\n", scale, (unsigned long)out.width, (unsigned long)out.height,
+               (unsigned long)full.width, (unsigned long)full.height);
+        out = full;
+    }
     NSUInteger w = out.width, h = out.height;
     uint8_t *px = malloc(w * h * 4);
     [out getBytes:px bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];

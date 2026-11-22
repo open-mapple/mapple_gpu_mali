@@ -182,7 +182,15 @@ struct vmg_device {
     void *rotate_vs;
     struct vmg_turn_fs *turn_fs;          // one per quarter turn and fold (vmg_exec.c)
     bool rotate_failed;
+    // Scaled passes (vmg_exec.c): per axis, the fraction the current pass is drawn at (0: full size), the real
+    // attachments it ends in, and the transient targets kept for the next one.
+    float pass_sx, pass_sy;
+    vmg_attachment scale_real[VMG_MAX_COLOR];
+    struct vmg_scaled *scaled;
 };
+
+struct vmg_scaled { struct vmg_scaled *next; vmg_texture *tex; bool busy; };
+void vmg_scaled_destroy(vmg_device *dev);
 
 // vmg_air.c
 struct nir_shader *vmg_air_translate(const struct nir_shader_compiler_options *options, const vmg_air_input *in,

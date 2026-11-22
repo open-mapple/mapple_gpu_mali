@@ -467,6 +467,7 @@ void vmg_device_destroy(vmg_device *dev)
     if (dev->fs_empty) dev->pipe->delete_fs_state(dev->pipe, dev->fs_empty);
     if (dev->velems_empty) dev->pipe->delete_vertex_elements_state(dev->pipe, dev->velems_empty);
     if (dev->blend_default) dev->pipe->delete_blend_state(dev->pipe, dev->blend_default);
+    vmg_scaled_destroy(dev);
     if (dev->blitter) util_blitter_destroy(dev->blitter);
     if (dev->rotate_vs) dev->pipe->delete_vs_state(dev->pipe, dev->rotate_vs);
     vmg_turn_shaders_destroy(dev);
