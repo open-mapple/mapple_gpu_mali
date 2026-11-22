@@ -6,6 +6,7 @@
 // (script.txt, b<n>.bin); writing vmg-capture-all again allows six more. <dir> is where vmg-capture was found.
 // VMG_CAPTURE_DRAWS=1 (2): also colour attachment 0 (all of them) after every draw, as the GPU left it, into
 // d<draw>-c<attachment>.bin, listed in draws.txt (tests/readback-diff.py compares two such passes).
+// VMG_CAPTURE_BLOB_KB=N: each bound buffer and index buffer is kept up to N KB (default 64, at most 65536).
 #import "VMPrivate.h"
 #import <objc/runtime.h>
 #import <stdatomic.h>
@@ -70,6 +71,16 @@ void VMCaptureSetConstants(id function, NSString *base, NSString *line) {
     VMTexture *_att[8];
     unsigned _attLevel[8], _attSlice[8], _draws;
     NSString *_dir;                 // set when written; the per-draw readbacks run later, on the GPU queue
+}
+
+static NSUInteger VMCaptureBlobLimit(void) {
+    static NSUInteger limit;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        long kb = getenv("VMG_CAPTURE_BLOB_KB") ? atol(getenv("VMG_CAPTURE_BLOB_KB")) : 64;
+        limit = (NSUInteger)(kb < 1 ? 64 : kb > 65536 ? 65536 : kb) << 10;
+    });
+    return limit;
 }
 
 int VMCaptureDraws(void) {
@@ -223,13 +234,13 @@ int VMCaptureDraws(void) {
         for (unsigned i = 0; i < 31; i++) {
             id<MTLBuffer> b = _bufs[s][i].buf;
             if (!b || !b.contents || _bufs[s][i].off >= b.length) continue;
-            NSUInteger n = MIN(b.length - _bufs[s][i].off, (NSUInteger)65536);
+            NSUInteger n = MIN(b.length - _bufs[s][i].off, VMCaptureBlobLimit());
             [_script appendFormat:@"buf %d %u blob=%u\n", s, i,
              [self blob:[NSData dataWithBytes:(uint8_t *)b.contents + _bufs[s][i].off length:n]]];
         }
     int ib = -1;
     if (index && index.contents) {
-        NSUInteger n = MIN(index.length - info.index_offset, (NSUInteger)65536);
+        NSUInteger n = MIN(index.length - info.index_offset, VMCaptureBlobLimit());
         ib = (int)[self blob:[NSData dataWithBytes:(uint8_t *)index.contents + info.index_offset length:n]];
     }
     [_script appendFormat:@"draw prim=%u start=%u count=%u instances=%u base_vertex=%d base_instance=%u index=%d index_size=%u\n",
