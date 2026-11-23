@@ -789,6 +789,13 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
 
 static void end_visibility(vmg_device *dev);
 
+void vmg_cmd_set_color_store(vmg_device *dev, unsigned index, enum vmg_store store)
+{
+    if (!dev->in_pass || index >= VMG_MAX_COLOR) return;
+    dev->pass.color[index].store = store;
+    if (dev->pass_sx > 0) dev->scale_real[index].store = store;   // a scaled pass: the real attachment too
+}
+
 void vmg_cmd_end_pass(vmg_device *dev)
 {
     struct pipe_context *pipe = dev->pipe;
@@ -822,15 +829,17 @@ void vmg_cmd_end_pass(vmg_device *dev)
     // Store actions: discard what Metal does not keep. A dontCare store leaves the attachment undefined, memoryless or
     // not: CoreAnimation's second color attachment (full screen, load and store dontCare) was written back at the end
     // of every pass, ~11 MB each, 4+ passes per home screen frame. VMG_KEEP_DONTCARE=1: only memoryless ones, as before.
+    // A memoryless attachment is never kept, whatever store action it was given.
     static int keep_dontcare = -1;
     if (keep_dontcare < 0) keep_dontcare = getenv("VMG_KEEP_DONTCARE") != NULL;
     for (unsigned i = 0; i < n; i++) {
         const vmg_attachment *a = atts[i];
         if (!a->texture) continue;
-        if ((a->store == VMG_STORE_DONTCARE || a->store == VMG_STORE_RESOLVE) && pipe->invalidate_resource &&
-            (a->texture->desc.memoryless || (!keep_dontcare && !a->texture->surface_id && !a->texture->buffer)))
-            pipe->invalidate_resource(pipe, a->texture->res);
-        else vmg_texture_written(dev, a->texture);
+        bool dropped = a->store == VMG_STORE_DONTCARE || a->store == VMG_STORE_RESOLVE || a->texture->desc.memoryless;
+        if (dropped && (a->texture->desc.memoryless || (!keep_dontcare && !a->texture->surface_id && !a->texture->buffer))) {
+            dev->stats.discarded++;
+            if (pipe->invalidate_resource) pipe->invalidate_resource(pipe, a->texture->res);
+        } else vmg_texture_written(dev, a->texture);
     }
     if (dev->pass_sx > 0) {
         for (unsigned i = 0; i < VMG_MAX_COLOR; i++)

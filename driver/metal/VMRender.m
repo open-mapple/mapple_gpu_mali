@@ -147,6 +147,13 @@ VM_CATCH_ALL(VMRenderEncoder)
     return self;
 }
 
+// The store action of a colour attachment whose descriptor said MTLStoreActionUnknown, given once the draws are encoded.
+- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index {
+    VMDevice *d = _device;
+    enum vmg_store store = VMStore(action);
+    [_cb recordCommand:^{ vmg_cmd_set_color_store(d.vmg, (unsigned)index, store); }];
+}
+
 - (void)endEncoding {
     if (_scale) _scale->value = _scaleHit && !VMCaptureFile("vmg-pass-scale-off") ? gScale : 0;
     [_cap finish];

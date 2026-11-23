@@ -239,6 +239,8 @@ typedef struct {
 
 void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass);
 void vmg_cmd_end_pass(vmg_device *dev);
+// Metal's deferred store action (-setColorStoreAction:atIndex:): the colour attachment's store action from now on.
+void vmg_cmd_set_color_store(vmg_device *dev, unsigned index, enum vmg_store store);
 void vmg_cmd_set_render_pipeline(vmg_device *dev, vmg_render_pipeline *p);
 typedef struct { double x, y, w, h, znear, zfar; } vmg_viewport;
 void vmg_cmd_set_viewport(vmg_device *dev, const vmg_viewport *vp);
@@ -308,6 +310,7 @@ typedef struct {
     uint32_t bounded_draws, clear_draws;    // P4: draws given a scissor from their vertices; P5: draws made pipe->clear
     uint64_t bounded_px;                    // P4: pixels those scissors removed from the draws' areas
     uint32_t scaled_passes;                 // passes drawn at a fraction of their size (vmg_pass_desc.scale)
+    uint32_t discarded;                     // attachments a pass did not write back (dontCare store, memoryless, resolve-only)
 } vmg_cb_stats;
 void vmg_stats_take(vmg_device *dev, vmg_cb_stats *out);
 // timeout_ns: 0 = poll; UINT64_MAX = forever. Returns true when signalled.
