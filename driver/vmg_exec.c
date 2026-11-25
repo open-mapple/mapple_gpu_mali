@@ -582,7 +582,7 @@ static bool pass_scalable(const vmg_pass_desc *p)
         const vmg_attachment *a = &p->color[i];
         const vmg_texture *t = a->texture;
         if (!t) continue;
-        if (a->load == VMG_LOAD_LOAD || a->resolve || a->level || a->slice || a->depth_plane || t->first_level ||
+        if (a->load == VMG_LOAD_LOAD || a->resolve || t->lazy_samples || a->level || a->slice || a->depth_plane || t->first_level ||
             t->first_layer || t->res->target != PIPE_TEXTURE_2D || t->res->nr_samples > 1 || t->ycbcr || t->rgb444 ||
             t->desc.rotation || vmg_texture_is_xr(t) || util_format_is_pure_integer(t->format) ||
             t->res->width0 < 64 || t->res->height0 < 64)
@@ -691,6 +691,54 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
                 if (scaled_desc.color[i].texture != pass->color[i].texture) scaled_release(dev, scaled_desc.color[i].texture);
         }
     }
+    // VMG_MSAA_TILE: lazy memoryless multisampled attachments (vmg_screen.c). One the pass resolves is replaced by its resolve
+    // texture, drawn at the attachment's sample count: the samples stay in tile memory and are averaged as the tile is
+    // written back. One the pass discards gets a single-sample scratch, never written back. Anything else (a load, a
+    // store) needs the real texture.
+    vmg_pass_desc tile_desc;
+    unsigned tile_s[VMG_MAX_COLOR + 1] = {0};
+    bool tiled = false;
+    memset(dev->tile_scratch, 0, sizeof dev->tile_scratch);
+    for (unsigned i = 0; i < VMG_MAX_COLOR + 1; i++) {
+        const vmg_attachment *a = i < VMG_MAX_COLOR ? &pass->color[i] : pass->depth.texture ? &pass->depth : &pass->stencil;
+        vmg_texture *t = a->texture;
+        if (!t || !t->lazy_samples) continue;
+        if (!tiled) { tile_desc = *pass; tiled = true; }
+        bool zs = i == VMG_MAX_COLOR;
+        bool other_zs = zs && pass->depth.texture && pass->stencil.texture;
+        bool both_fresh = !other_zs || (pass->stencil.texture == pass->depth.texture && pass->stencil.load != VMG_LOAD_LOAD &&
+                                        pass->stencil.store == VMG_STORE_DONTCARE);
+        const vmg_texture *r = a->resolve;
+        bool plain = a->load != VMG_LOAD_LOAD && !a->level && !a->slice && !a->depth_plane && both_fresh;
+        if (!zs && plain && a->store == VMG_STORE_RESOLVE && r && r->res->nr_samples <= 1 && r->format == t->format &&
+            r->res->target == PIPE_TEXTURE_2D && !r->first_level && !r->first_layer && !a->resolve_level && !a->resolve_slice &&
+            r->res->width0 == t->lazy_templ.width0 && r->res->height0 == t->lazy_templ.height0) {
+            vmg_attachment *o = &tile_desc.color[i];
+            o->texture = a->resolve;
+            o->resolve = NULL;
+            o->store = VMG_STORE_STORE;
+            tile_s[i] = t->lazy_samples;
+            dev->stats.tile_msaa++;
+            continue;
+        }
+        if (plain && a->store == VMG_STORE_DONTCARE) {
+            vmg_texture *s = scaled_target(dev, t, t->lazy_templ.width0, t->lazy_templ.height0);
+            if (s) {
+                dev->tile_scratch[i] = s;
+                tile_s[i] = t->lazy_samples;
+                dev->stats.tile_msaa++;
+                if (zs) {
+                    if (tile_desc.depth.texture == t) tile_desc.depth.texture = s;
+                    if (tile_desc.stencil.texture == t) tile_desc.stencil.texture = s;
+                } else {
+                    tile_desc.color[i].texture = s;
+                }
+                continue;
+            }
+        }
+        vmg_texture_realize(dev, t);
+    }
+    if (tiled) pass = &tile_desc;
     struct pipe_context *pipe = dev->pipe;
     dev->pass = *pass;
     static int trace_draw = -1;   // VMG_TRACE_DRAW=1: every pass (attachments, load/store) and draw (shader, blend)
@@ -719,6 +767,7 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
         if (!a->texture) continue;
         vmg_texture_sync(dev, a->texture, true);
         set_surface(&fb->cbufs[i], a->texture, a->level, a->slice, a->depth_plane);
+        fb->cbufs[i].nr_samples = tile_s[i];
         ncb = i + 1;
         uint32_t lw = u_minify(a->texture->res->width0, a->texture->first_level + a->level);
         uint32_t lh = u_minify(a->texture->res->height0, a->texture->first_level + a->level);
@@ -730,6 +779,7 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
     if (zs) {
         const vmg_attachment *a = pass->depth.texture ? &pass->depth : &pass->stencil;
         set_surface(&fb->zsbuf, zs, a->level, a->slice, a->depth_plane);
+        fb->zsbuf.nr_samples = tile_s[VMG_MAX_COLOR];
         uint32_t lw = u_minify(zs->res->width0, zs->first_level + a->level), lh = u_minify(zs->res->height0, zs->first_level + a->level);
         w = w ? MIN2(w, lw) : lw;
         h = h ? MIN2(h, lh) : lh;
@@ -755,6 +805,7 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
     dev->pass_sy = pending_sy;
     uint32_t samples = 1;
     for (unsigned i = 0; i < ncb; i++) if (pass->color[i].texture) samples = MAX2(samples, (uint32_t)MAX2(pass->color[i].texture->res->nr_samples, 1));
+    for (unsigned i = 0; i < VMG_MAX_COLOR + 1; i++) samples = MAX2(samples, tile_s[i]);
     dev->pass.samples = samples;
     dev->raster.multisample = samples > 1;   // single-sample: pixel centers (llvmpipe uses sample positions otherwise)
 
@@ -841,6 +892,8 @@ void vmg_cmd_end_pass(vmg_device *dev)
             if (pipe->invalidate_resource) pipe->invalidate_resource(pipe, a->texture->res);
         } else vmg_texture_written(dev, a->texture);
     }
+    for (unsigned i = 0; i < VMG_MAX_COLOR + 1; i++)
+        if (dev->tile_scratch[i]) scaled_release(dev, dev->tile_scratch[i]), dev->tile_scratch[i] = NULL;
     if (dev->pass_sx > 0) {
         for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
             if (dev->pass.color[i].texture) scaled_release(dev, dev->pass.color[i].texture);
@@ -1129,6 +1182,7 @@ static void bind_stage(vmg_device *dev, enum vmg_stage stage, vmg_shader *sh, co
         vmg_texture *t = b->textures[i];
         if (!t || !(tused & (1u << i))) continue;
         if (!t->view) {
+            vmg_texture_realize(dev, t);
             struct pipe_sampler_view tmpl = {0};
             tmpl.format = t->format;
             tmpl.target = t->target;

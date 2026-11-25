@@ -311,6 +311,7 @@ typedef struct {
     uint64_t bounded_px;                    // P4: pixels those scissors removed from the draws' areas
     uint32_t scaled_passes;                 // passes drawn at a fraction of their size (vmg_pass_desc.scale)
     uint32_t discarded;                     // attachments a pass did not write back (dontCare store, memoryless, resolve-only)
+    uint32_t tile_msaa;                     // multisampled attachments drawn in tile memory only (VMG_MSAA_TILE)
 } vmg_cb_stats;
 void vmg_stats_take(vmg_device *dev, vmg_cb_stats *out);
 // timeout_ns: 0 = poll; UINT64_MAX = forever. Returns true when signalled.

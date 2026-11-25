@@ -76,6 +76,10 @@ struct vmg_texture {
     bool buffer_hash_valid;
     uint64_t copy_epoch;              // dev->copy_epoch at the last copy (see vmg_texture_sync)
     bool copy_out_pending;            // the GPU wrote it this command buffer; copied out at the flush (vmg_flush)
+    // VMG_MSAA_TILE: a memoryless multisampled texture made lazily. res is a 1x1 stand-in until a pass needs the real
+    // one (lazy_templ, lazy_samples samples); a pass that resolves or discards it draws its samples in tile memory only.
+    unsigned lazy_samples;
+    struct pipe_resource lazy_templ;
 };
 
 // Copied textures (surface_copy): IOSurface/buffer -> texture (to_texture) or back.
@@ -187,10 +191,13 @@ struct vmg_device {
     float pass_sx, pass_sy;
     vmg_attachment scale_real[VMG_MAX_COLOR];
     struct vmg_scaled *scaled;
+    vmg_texture *tile_scratch[VMG_MAX_COLOR + 1];   // VMG_MSAA_TILE: discarded targets of the current pass
 };
 
 struct vmg_scaled { struct vmg_scaled *next; vmg_texture *tex; bool busy; };
 void vmg_scaled_destroy(vmg_device *dev);
+bool vmg_msaa_tile_on(void);
+void vmg_texture_realize(vmg_device *dev, vmg_texture *t);
 
 // vmg_air.c
 struct nir_shader *vmg_air_translate(const struct nir_shader_compiler_options *options, const vmg_air_input *in,

@@ -642,11 +642,54 @@ static int kernel_switch(const char *name)
     return sysctlbyname(name, &v, &len, NULL, 0) == 0 ? v : 0;
 }
 
+// VMG_MSAA_TILE=1 (Panfrost): a memoryless multisampled texture gets no memory of its own until a pass needs it. A pass
+// that resolves it (or discards it) renders into the resolve texture (or a single-sample scratch) at its sample count
+// instead, and the GPU averages the samples as it writes the tile back (vmg_exec.c begin_pass). A 4x full-screen BGRA8
+// target is 43 MB that Hello's poster asked for and was refused.
+bool vmg_msaa_tile_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("VMG_MSAA_TILE") && atoi(getenv("VMG_MSAA_TILE")) > 0;
+    return on;
+}
+
+void vmg_texture_realize(vmg_device *dev, vmg_texture *t)
+{
+    if (!t || !t->lazy_samples) return;
+    struct pipe_resource *r = dev->screen->resource_create(dev->screen, &t->lazy_templ);
+    if (!r) {   // as a refused allocation: the stand-in stays, the pass draws nothing
+        fprintf(stderr, "vmg: memoryless %ux%u %ux MSAA texture: allocation refused\n", t->lazy_templ.width0,
+                t->lazy_templ.height0, t->lazy_samples);
+        return;
+    }
+    static int logged;
+    if (logged++ < 16)   // a pass that needs the samples in memory (a load or a store), or a view of it
+        fprintf(stderr, "vmg: memoryless %ux%u %ux MSAA texture made real (%u KiB)\n", t->lazy_templ.width0,
+                t->lazy_templ.height0, t->lazy_samples,
+                (unsigned)(((uint64_t)t->lazy_templ.width0 * t->lazy_templ.height0 * t->lazy_samples *
+                            util_format_get_blocksize(t->lazy_templ.format)) >> 10));
+    pipe_resource_reference(&t->res, NULL);
+    t->res = r;
+    t->lazy_samples = 0;
+}
+
 vmg_texture *vmg_texture_create(vmg_device *dev, const vmg_texture_desc *d)
 {
     struct pipe_resource templ;
     texture_template(dev, d, &templ);
     if (templ.format == PIPE_FORMAT_NONE) return NULL;
+    if (vmg_msaa_tile_on() && dev->panfrost && d->memoryless && templ.nr_samples > 1 && templ.target == PIPE_TEXTURE_2D) {
+        struct pipe_resource stand = templ;
+        stand.width0 = stand.height0 = 1;
+        stand.nr_samples = stand.nr_storage_samples = 0;
+        struct pipe_resource *r = dev->screen->resource_create(dev->screen, &stand);
+        if (r) {
+            vmg_texture *t = texture_wrap(r, d);
+            t->lazy_samples = templ.nr_samples;
+            t->lazy_templ = templ;
+            return t;
+        }
+    }
     struct pipe_resource *res = NULL;
     // VMG_NO_AFBC_UPLOAD=1 (to measure on the phone): textures only sampled (filled by the CPU: replaceRegion, blit
     // from a buffer) get the u-interleaved layout instead of AFBC. Panfrost uploads AFBC through a staging texture and
@@ -1082,7 +1125,7 @@ vmg_texture *vmg_texture_create_view(vmg_device *dev, vmg_texture *parent, unsig
                                      uint32_t first_level, uint32_t levels, uint32_t first_slice, uint32_t slices,
                                      const uint8_t swizzle[4])
 {
-    (void)dev;
+    vmg_texture_realize(dev, parent);
     vmg_texture *t = calloc(1, sizeof *t);
     pipe_resource_reference(&t->res, parent->res);
     t->parent = parent;
@@ -1161,6 +1204,7 @@ uint32_t vmg_xr_pack(const vmg_texture *t, const uint16_t in[4])
 void vmg_texture_write(vmg_device *dev, vmg_texture *t, unsigned level, unsigned slice, uint32_t x, uint32_t y, uint32_t z,
                        uint32_t w, uint32_t h, uint32_t d, const void *data, size_t row_pitch, size_t image_pitch)
 {
+    vmg_texture_realize(dev, t);
     struct pipe_box box;
     u_box_3d((int)x, (int)y, (int)layer_of(t, slice, z), (int)w, (int)h, (int)MAX2(d, 1), &box);
     if (vmg_texture_is_xr(t)) {
@@ -1185,6 +1229,7 @@ void vmg_texture_write(vmg_device *dev, vmg_texture *t, unsigned level, unsigned
 void vmg_texture_read(vmg_device *dev, vmg_texture *t, unsigned level, unsigned slice, uint32_t x, uint32_t y, uint32_t z,
                       uint32_t w, uint32_t h, uint32_t d, void *data, size_t row_pitch, size_t image_pitch)
 {
+    vmg_texture_realize(dev, t);
     struct pipe_box box;
     u_box_3d((int)x, (int)y, (int)layer_of(t, slice, z), (int)w, (int)h, (int)MAX2(d, 1), &box);
     struct pipe_transfer *xfer = NULL;
@@ -1212,6 +1257,7 @@ void vmg_texture_read(vmg_device *dev, vmg_texture *t, unsigned level, unsigned 
 void *vmg_texture_snapshot(vmg_device *dev, vmg_texture *t, unsigned level, unsigned slice, uint32_t *w, uint32_t *h,
                            uint32_t *bpp, const char **format)
 {
+    vmg_texture_realize(dev, t);
     struct pipe_resource *src = t->res;
     if (src->nr_samples > 1 || util_format_is_compressed(src->format)) return NULL;
     unsigned l = t->first_level + level;
