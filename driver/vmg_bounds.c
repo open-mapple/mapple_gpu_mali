@@ -54,6 +54,13 @@ static bool clear_draw_enabled(void)
     return on;
 }
 
+static bool clip_bounds_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("VMG_NO_CLIP_BOUNDS") == NULL;
+    return on;
+}
+
 static bool single_block(nir_function_impl *impl)
 {
     return exec_list_length(&impl->body) == 1;
@@ -321,6 +328,7 @@ static bool eval_alu(eval_ctx *e, nir_alu_instr *alu)
         // Panfrost's NIR options turn u2u32(u2u16(vertex_id)) into extract_u16 (CoreAnimation's path_blit_vert: the
         // clip-mask clears of every frame had no bounds)
         case nir_op_extract_u8: case nir_op_extract_i8: case nir_op_extract_u16: case nir_op_extract_i16: {
+            if (!clip_bounds_enabled()) FAIL(nir_op_infos[alu->op].name);
             unsigned w = alu->op == nir_op_extract_u8 || alu->op == nir_op_extract_i8 ? 8 : 16, sh = (s[1] & 3) * w;
             if (sh + w > 32) RF;
             uint32_t f = (s[0] >> sh) & ((1u << w) - 1);
