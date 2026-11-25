@@ -141,7 +141,10 @@ typedef enum {
     TSStatCount
 } TSStat;
 enum { TSStatsByEnv = 1, TSStatsByLease = 2 };
-extern int gTSMtlStatsOn;   // TSStatsByEnv | TSStatsByLease
+extern int gTSMtlStatsOn;
+// nextDrawable waits in this process (µs, count), counted while VMG_TRACE_FRAME is set (VMLayer.m)
+extern _Atomic uint64_t gVMDrawableWaitUs, gVMDrawableWaits;
+bool VMTraceFrameOn(void);   // TSStatsByEnv | TSStatsByLease
 extern _Atomic uint64_t gTSMtlStats[TSStatCount];
 extern _Atomic int64_t gTSMtlAllocatedBytes;   // all devices of the process
 static inline void TSMtlStat(TSStat s, uint64_t n) {

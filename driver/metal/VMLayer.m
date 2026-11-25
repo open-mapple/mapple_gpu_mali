@@ -59,6 +59,8 @@ static void (*gSetMaxDrawables)(id, SEL, NSUInteger);
 static void (*gSetDevice)(id, SEL, id);
 static id (*gNextDrawable)(id, SEL);
 
+_Atomic uint64_t gVMDrawableWaitUs, gVMDrawableWaits;
+
 // TSMTL_STATS: time apps spend blocked in nextDrawable (presentation backlog).
 static id TSNextDrawable(CAMetalLayer *self, SEL _cmd) {
     if (gTSMtlTraceOn)
@@ -70,10 +72,12 @@ static id TSNextDrawable(CAMetalLayer *self, SEL _cmd) {
                        1,
 #endif
                        self.presentsWithTransaction, self.opaque, (unsigned long)self.pixelFormat);
-    if (!gTSMtlStatsOn) return gNextDrawable(self, _cmd);
+    if (!gTSMtlStatsOn && !VMTraceFrameOn()) return gNextDrawable(self, _cmd);
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     id d = gNextDrawable(self, _cmd);
     uint64_t us = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000;
+    atomic_fetch_add_explicit(&gVMDrawableWaitUs, us, memory_order_relaxed);
+    atomic_fetch_add_explicit(&gVMDrawableWaits, 1, memory_order_relaxed);
     TSMtlStat(TSStatDrawableWaitMicros, us);
     if (us >= 2000) TSMtlStat(TSStatDrawableBlocks, 1);   // waits that cost a frame's worth of time, not a lock
     return d;

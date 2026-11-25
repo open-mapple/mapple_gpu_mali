@@ -517,6 +517,8 @@ static int VMTraceFrameMs(void) {
     return ms;
 }
 
+bool VMTraceFrameOn(void) { return VMTraceFrameMs() >= 0; }
+
 static double VMAbsMs(uint64_t abs) {
     static mach_timebase_info_data_t tb;
     if (!tb.denom) mach_timebase_info(&tb);
@@ -524,19 +526,23 @@ static double VMAbsMs(uint64_t abs) {
 }
 
 static void VMTraceFramePrint(VMCommandBuffer *cb, VMFrameTrace *t, uint64_t done) {
-    static uint64_t seq;
+    static uint64_t seq, waitUs, waits;   // completions run on one serial queue
     seq++;
+    uint64_t wu = atomic_load_explicit(&gVMDrawableWaitUs, memory_order_relaxed), wn = atomic_load_explicit(&gVMDrawableWaits, memory_order_relaxed);
+    uint64_t dwu = wu - waitUs, dwn = wn - waits;
+    waitUs = wu; waits = wn;
     double total = VMAbsMs(done - t->commit);
     if (total < VMTraceFrameMs()) return;
     fprintf(stderr, "vmg: cb %llu '%s' %.1f ms: queue %.1f replay %.1f flush %.1f gpu %.1f | %u passes %u draws %u dispatches "
             "%u blits, copies %u in (%llu KB) %u out (%llu KB), bounded %u (%llu kpx less) clears %u scaled %u discarded %u tile %u | %llu jobs, create_bo %llu "
-            "gem_close %llu wait_bo %llu sync_wait %llu import_surf %llu\n", (unsigned long long)seq, cb.label ? cb.label.UTF8String : "", total,
+            "gem_close %llu wait_bo %llu sync_wait %llu import_surf %llu | t %.3f nextDrawable %u waited %.1f ms\n", (unsigned long long)seq, cb.label ? cb.label.UTF8String : "", total,
             VMAbsMs(t->start - t->commit), VMAbsMs(t->replayed - t->start), VMAbsMs(t->flushed - t->replayed),
             VMAbsMs(done - t->flushed), t->st.passes, t->st.draws, t->st.dispatches, t->st.blits, t->st.copy_in,
             (unsigned long long)(t->st.copy_in_bytes >> 10), t->st.copy_out, (unsigned long long)(t->st.copy_out_bytes >> 10),
             t->st.bounded_draws, (unsigned long long)(t->st.bounded_px / 1000), t->st.clear_draws, t->st.scaled_passes, t->st.discarded, t->st.tile_msaa, (unsigned long long)t->jobs, (unsigned long long)t->calls[VGPU_SEL_CREATE_BO],
             (unsigned long long)t->calls[VGPU_SEL_GEM_CLOSE], (unsigned long long)t->calls[VGPU_SEL_WAIT_BO],
-            (unsigned long long)t->calls[VGPU_SEL_SYNCOBJ_WAIT], (unsigned long long)t->calls[VGPU_SEL_IMPORT_IOSURFACE]);
+            (unsigned long long)t->calls[VGPU_SEL_SYNCOBJ_WAIT], (unsigned long long)t->calls[VGPU_SEL_IMPORT_IOSURFACE],
+            VMAbsMs(done) / 1000, (unsigned)dwn, dwu / 1000.0);
 }
 
 static void VMDidComplete(VMDevice *device, VMCommandQueue *queue, VMCommandBuffer *cb, vmg_fence *fence, uint64_t start) {
