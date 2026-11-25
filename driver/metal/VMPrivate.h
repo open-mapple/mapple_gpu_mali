@@ -240,6 +240,8 @@ void VMCapNote(NSString *question, uint64_t answer);
 
 // AIR bitcode of a function (specialized, as Metal hands it to drivers) and of its linked visible functions.
 NSData *VMBitcodeOfFunction(id<MTLFunction> function);
+// Arguments and return type of visible functions of our device (VMFunctionReflection.m).
+void VMFunctionReflectionInstall(void);
 
 @interface VMRenderPipelineState : _MTLObjectWithLabel <MTLRenderPipelineState>
 - (instancetype)initWithDevice:(VMDevice *)device descriptor:(MTLRenderPipelineDescriptor *)desc error:(NSError **)error;

@@ -174,6 +174,7 @@ static const void *const VMGPUQueueKey = &VMGPUQueueKey;
     Protocol *spi = objc_getProtocol("MTLDeviceSPI");
     if (spi) class_addProtocol(self, spi);
     if (VMCapTraceOn()) VMCapTraceInstall(self);
+    VMFunctionReflectionInstall();
 }
 
 - (instancetype)initWithDriver:(const char *)driver {

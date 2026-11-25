@@ -57,7 +57,7 @@ $(OUT)/phase3: $(SHIM)/tests/phase2.m $(OUT)/libMappleMetal.dylib
 $(OUT)/phase1 $(OUT)/translate $(OUT)/uploads: $(OUT)/%: $(SHIM)/tests/%.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) -I$(SHIM)/src $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -framework Cocoa -o $@
 
-metal: $(OUT)/libMappleMetal.dylib $(addprefix $(OUT)/,$(SHIM_TESTS)) $(OUT)/compute $(OUT)/fbfetch $(OUT)/cafetch-replay $(OUT)/ca $(OUT)/isatest $(OUT)/bounds $(OUT)/rotation $(OUT)/ycbcr $(OUT)/rgb444 $(OUT)/mips $(OUT)/msaa $(OUT)/oom $(OUT)/pitch $(OUT)/passscale $(OUT)/storeaction $(OUT)/msaatile $(OUT)/foldtex $(OUT)/planetest $(OUT)/xr
+metal: $(OUT)/libMappleMetal.dylib $(addprefix $(OUT)/,$(SHIM_TESTS)) $(OUT)/compute $(OUT)/fbfetch $(OUT)/cafetch-replay $(OUT)/ca $(OUT)/isatest $(OUT)/bounds $(OUT)/rotation $(OUT)/ycbcr $(OUT)/rgb444 $(OUT)/mips $(OUT)/msaa $(OUT)/oom $(OUT)/pitch $(OUT)/passscale $(OUT)/storeaction $(OUT)/msaatile $(OUT)/foldtex $(OUT)/fnrefl $(OUT)/planetest $(OUT)/xr
 	@$(if $(SHIM_TESTS),:,echo "metal: $(SHIM)/tests is missing, phase1, phase3, translate and uploads not built")
 test-metal: metal
 	@for t in $(SHIM_TESTS); do echo "== $$t (llvmpipe)"; $(OUT)/$$t | tail -2 || exit 1; done
@@ -89,6 +89,10 @@ $(OUT)/msaatile: tests/msaatile.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
 $(OUT)/foldtex: tests/foldtex.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
+$(OUT)/fnrefl: tests/fnrefl.m $(OUT)/fnrefl_shim.dylib $(OUT)/libMappleMetal.dylib
+	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -framework CoreImage -o $@
+$(OUT)/fnrefl_shim.dylib: tests/fnrefl_shim.m $(OUT)/libMappleMetal.dylib
+	@$(CC) $(OBJC) -dynamiclib $< -L$(OUT) -lMappleMetal -Wl,-rpath,@loader_path $(FRAMEWORKS) -o $@
 $(OUT)/xr: tests/xr.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
 $(OUT)/pitch: tests/pitch.m $(OUT)/libMappleMetal.dylib

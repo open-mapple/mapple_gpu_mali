@@ -163,6 +163,21 @@ vmg_air_input *vmg_air_input_load(const char *path);
 void vmg_shader_release(vmg_device *dev, vmg_shader *sh);
 // Varying keys a vertex function writes (to build the pipeline's slot table). Free with free(); NULL on error.
 char **vmg_air_vertex_outputs(const void *bitcode, size_t size, unsigned *count, char **error);
+// Signature of a visible ([[stitchable]]) function from its AIR (air.stitching_info): what MTLFunction's arguments and
+// returnType report on Apple's drivers (CoreImage reads them). Types are MTLDataType / MTLBindingType values.
+typedef struct vmg_sig_field vmg_sig_field;
+typedef struct {
+    uint32_t data_type;            // 61 for a void return, as Apple's reflection reports it
+    uint32_t binding_type;         // an argument of this type: 18 value, 29 struct, 28 pointer, 2 texture, 3 sampler
+    const char *name;              // struct name
+    unsigned field_count;
+    vmg_sig_field *fields;
+} vmg_sig_type;
+struct vmg_sig_field { const char *name; uint32_t offset; vmg_sig_type type; };
+typedef struct { vmg_sig_type ret; unsigned arg_count; vmg_sig_field *args; } vmg_sig;
+// NULL with *error set when the bitcode has no stitching info. Free with vmg_sig_free.
+vmg_sig *vmg_air_visible_signature(const void *bitcode, size_t size, char **error);
+void vmg_sig_free(vmg_sig *sig);
 // Translation tag (cache keys) and a dump of the NIR of a function (tools).
 const char *vmg_air_tag(void);
 // Translation cache (VMG_NO_AIR_CACHE=1 off): lookups answered from disk / translated and stored, this process.

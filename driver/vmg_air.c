@@ -3260,6 +3260,125 @@ nir_shader *vmg_air_translate(const nir_shader_compiler_options *options, const 
     return s;
 }
 
+// ---- Visible function signatures ------------------------------------------------------------------------------------
+
+static uint32_t sig_scalar(LLVMValueRef node)
+{
+    static const struct { const char *tag; uint32_t type; } k[] = {
+        { "air.float_type", 3 }, { "air.half_type", 16 }, { "air.int_type", 29 }, { "air.uint_type", 33 },
+        { "air.short_type", 37 }, { "air.ushort_type", 41 }, { "air.char_type", 45 }, { "air.uchar_type", 49 },
+        { "air.bool_type", 53 }, { "air.long_type", 81 }, { "air.ulong_type", 85 },
+    };
+    mdops o;
+    md_operands(node, &o);
+    for (unsigned i = 0; o.n && i < sizeof k / sizeof k[0]; i++) if (md_is(o.ops[0], k[i].tag)) return k[i].type;
+    return 0;
+}
+
+static long md_long(LLVMValueRef v)
+{
+    return v && ts_LLVMIsAConstantInt(v) ? (long)ts_LLVMConstIntGetSExtValue(v) : 0;
+}
+
+static char *md_strdup(void *mem, LLVMValueRef v)
+{
+    unsigned len;
+    const char *s = md_string(v, &len);
+    return s ? ralloc_strndup(mem, s, len) : NULL;
+}
+
+// Type nodes: (tag, size, align, address space, ...): vector (elem, n), matrix (elem, columns, rows), struct (name,
+// fields: (record_field, offset, size, type, name)).
+static void sig_type(void *mem, LLVMValueRef node, vmg_sig_type *t, unsigned depth)
+{
+    mdops o;
+    md_operands(node, &o);
+    t->binding_type = 18;
+    if (!o.n || depth > 8) return;
+    unsigned len;
+    const char *tag = md_string(o.ops[0], &len);
+    if (!tag) return;
+    if ((t->data_type = sig_scalar(node))) return;
+    if (md_is(o.ops[0], "air.vector_type") && o.n > 5) {
+        uint32_t base = sig_scalar(o.ops[4]);
+        long n = md_long(o.ops[5]);
+        if (base && n >= 2 && n <= 4) t->data_type = base + (uint32_t)n - 1;
+    } else if (md_is(o.ops[0], "air.matrix_type") && o.n > 6) {
+        uint32_t base = sig_scalar(o.ops[4]) == 3 ? 7 : sig_scalar(o.ops[4]) == 16 ? 20 : 0;
+        long c = md_long(o.ops[5]), r = md_long(o.ops[6]);
+        if (base && c >= 2 && c <= 4 && r >= 2 && r <= 4) t->data_type = base + (uint32_t)((c - 2) * 3 + (r - 2));
+    } else if (md_is(o.ops[0], "air.struct_type") && o.n > 5) {
+        t->data_type = 1;
+        t->binding_type = 29;
+        t->name = md_strdup(mem, o.ops[4]);
+        mdops f;
+        md_operands(o.ops[5], &f);
+        t->fields = rzalloc_array(mem, vmg_sig_field, f.n ? f.n : 1);
+        for (unsigned i = 0; i < f.n; i++) {
+            mdops r;
+            md_operands(f.ops[i], &r);
+            if (r.n < 5 || !md_is(r.ops[0], "air.record_field")) continue;
+            vmg_sig_field *fd = &t->fields[t->field_count++];
+            fd->offset = (uint32_t)md_long(r.ops[1]);
+            fd->name = md_strdup(mem, r.ops[4]);
+            sig_type(mem, r.ops[3], &fd->type, depth + 1);
+        }
+    } else if (len > 12 && !memcmp(tag, "air.texture_", 12)) {
+        t->data_type = 58;
+        t->binding_type = 2;
+    } else if (md_is(o.ops[0], "air.sampler_type")) {
+        t->data_type = 59;
+        t->binding_type = 3;
+    } else if (md_is(o.ops[0], "air.pointer_type") || md_is(o.ops[0], "air.lvalue_reference_type")) {
+        t->data_type = 60;
+        t->binding_type = 28;
+    }
+}
+
+vmg_sig *vmg_air_visible_signature(const void *bitcode, size_t size, char **error)
+{
+    const char *loadError;
+    if (!vmg_llvm_load(&loadError)) { *error = strdup(loadError); return NULL; }
+    LLVMContextRef ctx = ts_LLVMContextCreate();
+    LLVMMemoryBufferRef mb = ts_LLVMCreateMemoryBufferWithMemoryRange(bitcode, size, "air", 0);
+    LLVMModuleRef mod = NULL;
+    bool bad = ts_LLVMParseBitcodeInContext2(ctx, mb, &mod) || !mod;
+    ts_LLVMDisposeMemoryBuffer(mb);
+    vmg_sig *sig = NULL;
+    mdops fn, info;
+    LLVMValueRef node = NULL;
+    if (!bad && ts_LLVMGetNamedMetadataNumOperands(mod, "air.visible")) ts_LLVMGetNamedMetadataOperands(mod, "air.visible", &node);
+    md_operands(node, &fn);
+    md_operands(fn.n > 3 ? fn.ops[3] : NULL, &info);
+    if (bad) *error = strdup("bitcode parse failed");
+    else if (info.n < 2 || !md_is(info.ops[0], "air.stitching_info")) *error = strdup("no stitching info");
+    else {
+        sig = rzalloc(NULL, vmg_sig);
+        mdops st;
+        md_operands(info.ops[1], &st);
+        if (st.n > 1 && md_is(st.ops[0], "air.stitching_type")) sig_type(sig, st.ops[1], &sig->ret, 0);
+        else sig->ret = (vmg_sig_type){ .data_type = 61, .binding_type = 18 };
+        sig->args = rzalloc_array(sig, vmg_sig_field, info.n);
+        for (unsigned i = 2; i < info.n; i++) {
+            mdops a;
+            md_operands(info.ops[i], &a);
+            if (a.n < 3 || !md_is(a.ops[0], "air.stitching_argument")) continue;
+            vmg_sig_field *arg = &sig->args[sig->arg_count++];
+            arg->name = md_strdup(sig, a.ops[2]);
+            md_operands(a.ops[1], &st);
+            if (st.n > 1) sig_type(sig, st.ops[1], &arg->type, 0);
+        }
+    }
+    if (mod) ts_LLVMDisposeModule(mod);
+    ts_LLVMContextDispose(ctx);
+    return sig;
+}
+
+void vmg_sig_free(vmg_sig *sig)
+{
+    ralloc_free(sig);
+}
+
 // Varying keys written by a vertex function, in metadata order (vmg_air_vertex_outputs, vmg_screen.c, caches it).
 char **vmg_air_vertex_outputs_uncached(const void *bitcode, size_t size, unsigned *count, char **error)
 {
