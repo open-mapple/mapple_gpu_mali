@@ -894,6 +894,10 @@ void vmg_cmd_end_pass(vmg_device *dev)
     }
     for (unsigned i = 0; i < VMG_MAX_COLOR + 1; i++)
         if (dev->tile_scratch[i]) scaled_release(dev, dev->tile_scratch[i]), dev->tile_scratch[i] = NULL;
+    // A folded texture is sampled through another resource over the same memory, which Panfrost does not know was
+    // written: the pass is submitted now, so a later batch that samples it comes after it.
+    for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
+        if (pass->color[i].texture && pass->color[i].texture->fold) { pipe->flush(pipe, NULL, 0); break; }
     if (dev->pass_sx > 0) {
         for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
             if (dev->pass.color[i].texture) scaled_release(dev, dev->pass.color[i].texture);
@@ -905,6 +909,7 @@ void vmg_cmd_end_pass(vmg_device *dev)
     pipe->bind_blend_state(pipe, dev->blend_default);
     pipe->bind_fs_state(pipe, dev->fs_empty);
     pipe->bind_vs_state(pipe, NULL);
+    dev->fold_cso[VMG_VERTEX] = dev->fold_cso[VMG_FRAGMENT] = NULL;
     pipe->bind_depth_stencil_alpha_state(pipe, dev->dsa_default);
     for (unsigned s = 0; s < 2; s++) {
         mesa_shader_stage gs = gl_stage((enum vmg_stage)s);
@@ -926,6 +931,7 @@ void vmg_cmd_set_render_pipeline(vmg_device *dev, vmg_render_pipeline *p)
     dev->pipeline = p;
     pipe->bind_vs_state(pipe, p->desc.vertex ? p->desc.vertex->cso : NULL);
     pipe->bind_fs_state(pipe, p->fs_variant ? p->fs_variant : p->desc.fragment ? p->desc.fragment->cso : dev->fs_empty);
+    dev->fold_cso[VMG_VERTEX] = dev->fold_cso[VMG_FRAGMENT] = NULL;
     pipe->bind_blend_state(pipe, p->blend);
     pipe->bind_vertex_elements_state(pipe, p->velems);
     pipe->set_sample_mask(pipe, 0xffffffff);
@@ -1111,6 +1117,35 @@ static void bind_stage(vmg_device *dev, enum vmg_stage stage, vmg_shader *sh, co
     mesa_shader_stage gs = gl_stage(stage);
     struct vmg_stage_bindings *b = &dev->stage[stage];
     const vmg_reflection *r = &sh->refl;
+    // VMG_FOLDED_TEX: textures bound here that are sampled folded select a variant of the shader, which reads their sizes
+    // and the samplers' modes from constant buffer 2 (vmg_fold.c).
+    uint32_t fmask = 0;
+    if (sh->nir_pre)
+        for (uint32_t u = r->textures_used & ~r->textures_written; u; u &= u - 1)
+            if (b->textures[__builtin_ctz(u)] && b->textures[__builtin_ctz(u)]->fold) fmask |= 1u << __builtin_ctz(u);
+    if (fmask || dev->fold_cso[stage]) {
+        void *base = sh->cso, *want = NULL;
+        uint32_t attached = ~0u;
+        if (stage == VMG_FRAGMENT && dev->pipeline && dev->pipeline->fs_variant) {
+            base = dev->pipeline->fs_variant;
+            attached = 0;
+            for (unsigned i = 0; i < VMG_MAX_COLOR; i++) if (dev->pipeline->desc.color[i].format) attached |= 1u << i;
+        }
+        if (fmask) want = vmg_fold_variant(dev, sh, fmask, attached);
+        if (want != dev->fold_cso[stage]) {
+            void *cso = want ? want : base;
+            if (stage == VMG_VERTEX) pipe->bind_vs_state(pipe, cso);
+            else if (stage == VMG_FRAGMENT) pipe->bind_fs_state(pipe, cso);
+            else pipe->bind_compute_state(pipe, cso);
+            dev->fold_cso[stage] = want;
+        }
+        if (want) {
+            vmg_fold_table(dev, stage, sh, dev->fold_table[stage]);
+            struct pipe_constant_buffer fc = { .buffer = NULL, .buffer_offset = 0, .buffer_size = VMG_FOLD_TABLE_BYTES,
+                                               .user_buffer = dev->fold_table[stage] };
+            pipe->set_constant_buffer(pipe, gs, VMG_FOLD_UBO, &fc);
+        }
+    }
     // Constant buffer 0: system values (buffer bases, grid, threadgroup offsets, sample count).
     uint32_t *header = dev->sysvals[stage];
     memset(header, 0, VMG_SYSVAL_HEADER);
@@ -1194,7 +1229,7 @@ static void bind_stage(vmg_device *dev, enum vmg_stage stage, vmg_shader *sh, co
                 tmpl.u.tex.first_level = t->first_level; tmpl.u.tex.last_level = t->last_level;
                 tmpl.u.tex.first_layer = t->first_layer; tmpl.u.tex.last_layer = t->last_layer;
             }
-            t->view = pipe->create_sampler_view(pipe, t->res, &tmpl);
+            t->view = pipe->create_sampler_view(pipe, t->fold_res ? t->fold_res : t->res, &tmpl);
         }
         if (t->surface_copy) vmg_texture_sync(dev, t, true);   // also inside a pass: CoreAnimation samples them in draws
         views[i] = t->view;
@@ -1409,6 +1444,7 @@ void vmg_cmd_dispatch(vmg_device *dev, const vmg_dispatch_info *d)
         header[8 + i] = d->grid[0] ? d->grid[i] : MAX2(d->groups[i], 1) * th;
     }
     pipe->bind_compute_state(pipe, k->cso);
+    dev->fold_cso[VMG_COMPUTE] = NULL;
     bind_stage(dev, VMG_COMPUTE, k, header, 16);
     struct pipe_grid_info g = {0};
     g.work_dim = 3;
@@ -1469,7 +1505,8 @@ void vmg_cmd_copy_texture(vmg_device *dev, vmg_texture *src, unsigned ss, unsign
     // go through the blitter instead, in GPU order (VMG_CPU_TEXTURE_COPY=1: always the CPU copy).
     static int cpu_copy = -1;
     if (cpu_copy < 0) cpu_copy = getenv("VMG_CPU_TEXTURE_COPY") != NULL;
-    bool gpu_copy = dev->panfrost && !cpu_copy && src->res != dst->res && src->res->format == dst->res->format &&
+    // (a folded source's in-place resource cannot be sampled: its rows are copied on the CPU)
+    bool gpu_copy = dev->panfrost && !cpu_copy && !src->fold && src->res != dst->res && src->res->format == dst->res->format &&
                     src->res->nr_samples <= 1 && dst->res->nr_samples <= 1 &&
                     !util_format_is_depth_or_stencil(src->res->format) && !util_format_is_compressed(src->res->format) &&
                     dev->screen->is_format_supported(dev->screen, dst->res->format, dst->res->target, 0, 0, PIPE_BIND_RENDER_TARGET) &&

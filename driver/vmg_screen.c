@@ -374,6 +374,8 @@ vmg_device *vmg_device_create(const char *which, char *error, size_t error_size)
         struct pipe_screen_config config = { .driver_name_is_inferred = false, .options = &options, .options_info = &info };
         dev->screen = panfrost_create_screen(dev->fd, &config, NULL);
         dev->panfrost = true;
+        // VMG_FOLDED_TEX: surfaces with rows of 16-byte multiples are imported in place (Mesa patch 0011 reads it too)
+        if (vmg_fold_on()) setenv("VMG_LINEAR_ROW_ALIGN", "16", 0);
         g_bo_cache_dev = dev;
         // Panfrost names the GPU from its product id: Mali-G57 = 0x9093 (the only one the ISA compiler targets)
         if (dev->screen && strstr(dev->screen->get_name(dev->screen), "Mali-G57")) g_gpu_product_id = 0x9093;
@@ -891,6 +893,80 @@ static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, u
     return t;
 }
 
+// VMG_FOLDED_TEX: the second import of t's surface that samplers read: fold = 64 / gcd(bpr, 64) surface rows per row of a
+// multiple of 64 bytes. Only when the surface holds ceil(H / fold) * fold rows (else the copy) and nothing writes it from
+// a shader.
+static bool fold_import(vmg_device *dev, vmg_texture *t, const struct pipe_resource *templ, unsigned bpr)
+{
+    unsigned bpp = util_format_get_blocksize(templ->format);
+    if (!vmg_fold_on() || t->desc.shader_write || templ->target != PIPE_TEXTURE_2D || templ->last_level ||
+        templ->array_size > 1 || templ->nr_samples > 1 || util_format_is_compressed(templ->format) ||
+        util_format_is_depth_or_stencil(templ->format) || (bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8) || bpr % bpp ||
+        bpr % 16)
+        return false;
+    unsigned fold = bpr % 32 ? 4 : 2, rows = (templ->height0 + fold - 1) / fold;
+    IOSurfaceRef s = IOSurfaceLookup(t->surface_id);
+    if (!s) return false;
+    bool planar = IOSurfaceGetPlaneCount(s) > 0;
+    size_t room = planar ? 0 : IOSurfaceGetAllocSize(s);
+    CFRelease(s);
+    if ((uint64_t)rows * fold * bpr > room || fold * bpr / bpp > 16384) return false;
+    struct pipe_resource ft = *templ;
+    ft.width0 = fold * bpr / bpp;
+    ft.height0 = (uint16_t)rows;
+    ft.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHARED | PIPE_BIND_LINEAR;
+    struct winsys_handle wh = {0};
+    wh.type = WINSYS_HANDLE_TYPE_FD;
+    wh.handle = (unsigned)vmg_drm_surface_fd(dev->fd, t->surface_id, t->plane);
+    wh.stride = fold * bpr;
+    wh.modifier = 0;
+    t->fold_res = dev->screen->resource_from_handle(dev->screen, &ft, &wh, PIPE_HANDLE_USAGE_SHADER_WRITE);
+    vmg_drm_surface_fd_close((int)wh.handle);
+    if (!t->fold_res) return false;
+    t->fold = (uint8_t)fold;
+    t->fold_shift = fold == 4 ? 2 : 1;
+    t->fold_stride_px = bpr / bpp;
+    static int logged;
+    if (logged++ < 16)
+        fprintf(stderr, "vmg: IOSurface %u %ux%u bpr %u: rendered in place, sampled %u rows folded (%ux%u)\n", t->surface_id,
+                templ->width0, templ->height0, bpr, fold, ft.width0, ft.height0);
+    return true;
+}
+
+// Tests (tests/foldtex.m, any driver): t's contents laid out as a surface with rows of bpr bytes, folded into a new
+// alias as fold_import would import it, so the folded sampling runs where surfaces cannot be imported (llvmpipe).
+bool vmg_texture_fold_for_test(vmg_device *dev, vmg_texture *t, unsigned bpr)
+{
+    unsigned bpp = util_format_get_blocksize(t->res->format), w = t->res->width0, h = t->res->height0;
+    if (!vmg_fold_on() || bpr % 16 || !(bpr % 64) || bpr < w * bpp || bpr % bpp) return false;
+    unsigned fold = bpr % 32 ? 4 : 2, rows = (h + fold - 1) / fold;
+    struct pipe_resource ft = *t->res;
+    ft.width0 = fold * bpr / bpp;
+    ft.height0 = (uint16_t)rows;
+    ft.bind = PIPE_BIND_SAMPLER_VIEW;
+    ft.last_level = 0;
+    struct pipe_resource *r = dev->screen->resource_create(dev->screen, &ft);
+    uint8_t *img = r ? malloc((size_t)rows * fold * bpr) : NULL;
+    if (!img) { pipe_resource_reference(&r, NULL); return false; }
+    memset(img, 0xee, (size_t)rows * fold * bpr);
+    vmg_texture_read(dev, t, 0, 0, 0, 0, 0, w, h, 1, img, bpr, (size_t)bpr * h);   // surface row y at y * bpr
+    struct pipe_box box;
+    u_box_2d(0, 0, (int)ft.width0, (int)rows, &box);
+    dev->pipe->texture_subdata(dev->pipe, r, 0, PIPE_MAP_WRITE, &box, img, fold * bpr, 0);
+    free(img);
+    pipe_resource_reference(&t->fold_res, NULL);
+    t->fold_res = r;
+    t->fold = (uint8_t)fold;
+    t->fold_shift = fold == 4 ? 2 : 1;
+    t->fold_stride_px = bpr / bpp;
+    if (t->view) {
+        if (dev->pipe->sampler_view_release) dev->pipe->sampler_view_release(dev->pipe, t->view);
+        else pipe_sampler_view_reference(&t->view, NULL);
+        t->view = NULL;
+    }
+    return true;
+}
+
 vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_desc *d, uint32_t surface_id, unsigned plane)
 {
     if (d->mtl_format == 500 || d->mtl_format == 520 || d->mtl_format == 540) return ycbcr_texture(dev, d, surface_id);
@@ -1002,6 +1078,14 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
             fprintf(stderr, "vmg: IOSurface %u plane %u %ux%u '%c%c%c%c' bpr %u: import refused, copied (texture %ux%u %s)\n",
                     surface_id, plane, sw, sh, sfmt >> 24, (sfmt >> 16) & 0xff, (sfmt >> 8) & 0xff, sfmt & 0xff, wh.stride,
                     templ.width0, templ.height0, util_format_short_name(templ.format));
+        }
+        if (res && (wh.stride & 63)) {
+            // Imported in place with rows not a multiple of 64 bytes (VMG_FOLDED_TEX: rendered in place, sampled folded)
+            vmg_texture *t = texture_wrap(res, d);
+            t->surface_id = surface_id; t->plane = plane;
+            if (fold_import(dev, t, &templ, wh.stride)) return t;
+            free(t);   // the reference to res goes with the copy fallback below
+            pipe_resource_reference(&res, NULL);
         }
         if (!res) return copied_texture(dev, d, &templ, surface_id, plane);
     } else {
@@ -1133,6 +1217,8 @@ vmg_texture *vmg_texture_create_view(vmg_device *dev, vmg_texture *parent, unsig
     vmg_texture_realize(dev, parent);
     vmg_texture *t = calloc(1, sizeof *t);
     pipe_resource_reference(&t->res, parent->res);
+    pipe_resource_reference(&t->fold_res, parent->fold_res);
+    t->fold = parent->fold; t->fold_shift = parent->fold_shift; t->fold_stride_px = parent->fold_stride_px;
     t->parent = parent;
     t->desc = parent->desc;
     t->desc.type = type;
@@ -1166,6 +1252,7 @@ void vmg_texture_release(vmg_device *dev, vmg_texture *t)
     }
     pipe_resource_reference(&t->res, NULL);
     pipe_resource_reference(&t->surface_res, NULL);
+    pipe_resource_reference(&t->fold_res, NULL);
     if (t->surface) CFRelease(t->surface);
     free(t);
 }
@@ -1796,8 +1883,10 @@ static vmg_shader *shader_create(vmg_device *dev, const vmg_air_input *in, vmg_r
         nir->info.num_ssbos = VMG_MAX_BUFFERS;
         nir->info.num_ubos = 2;
     }
+    nir_shader *pre = vmg_fold_on() && (r.textures_used & ~r.textures_written) ? nir_shader_clone(NULL, nir) : NULL;
     if (dev->screen->finalize_nir) dev->screen->finalize_nir(dev->screen, nir, true);
     vmg_shader *sh = calloc(1, sizeof *sh);
+    sh->nir_pre = pre;
     sh->stage = r.stage;
     snprintf(sh->name, sizeof sh->name, "%s", nir->info.name ? nir->info.name : "?");
     sh->refl = r;
@@ -1863,6 +1952,12 @@ void vmg_shader_release(vmg_device *dev, vmg_shader *sh)
     if (!sh) return;
     vmg_bounds_free(sh->bounds);
     ralloc_free(sh->nir_keep);
+    ralloc_free(sh->nir_pre);
+    for (unsigned i = 0; i < sh->fold_vars; i++) {
+        if (sh->stage == VMG_VERTEX) dev->pipe->delete_vs_state(dev->pipe, sh->fold_var[i].cso);
+        else if (sh->stage == VMG_FRAGMENT) dev->pipe->delete_fs_state(dev->pipe, sh->fold_var[i].cso);
+        else dev->pipe->delete_compute_state(dev->pipe, sh->fold_var[i].cso);
+    }
     isa_input_free(sh->isa_in);
     if (sh->cso) {
         if (sh->stage == VMG_VERTEX) dev->pipe->delete_vs_state(dev->pipe, sh->cso);
@@ -1941,6 +2036,53 @@ static void *fragment_variant(vmg_device *dev, vmg_shader *fs, uint32_t attached
     state.ir.nir = nir;
     void *cso = dev->pipe->create_fs_state(dev->pipe, &state);
     free(state.error_message);
+    return cso;
+}
+
+// VMG_FOLDED_TEX: sh with the texture slots in `mask` read folded (vmg_fold.c); a fragment shader also without the colours
+// that have no attachment (attached: the colours kept, ~0 all), as fragment_variant. NULL when it cannot be made.
+void *vmg_fold_variant(vmg_device *dev, vmg_shader *sh, uint32_t mask, uint32_t attached)
+{
+    for (unsigned i = 0; i < sh->fold_vars; i++)
+        if (sh->fold_var[i].mask == mask && sh->fold_var[i].attached == attached) return sh->fold_var[i].cso;
+    if (!sh->nir_pre) return NULL;
+    nir_shader *nir = nir_shader_clone(NULL, sh->nir_pre);
+    vmg_fold_lower(nir, mask);
+    if (dev->screen->finalize_nir) dev->screen->finalize_nir(dev->screen, nir, true);
+    if (nir->info.stage == MESA_SHADER_FRAGMENT && attached != ~0u) {
+        nir_shader_intrinsics_pass(nir, drop_color_outputs, nir_metadata_control_flow, &attached);
+        nir_remove_dead_variables(nir, nir_var_shader_out, NULL);
+        nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+    }
+    if (nir->info.stage == MESA_SHADER_VERTEX) nir_assign_io_var_locations(nir, nir_var_shader_out);
+    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+        nir_assign_io_var_locations(nir, nir_var_shader_in);
+        nir_assign_io_var_locations(nir, nir_var_shader_out);
+    }
+    void *cso = NULL;
+    struct pipe_shader_state state = {0};
+    state.type = PIPE_SHADER_IR_NIR;
+    state.ir.nir = nir;
+    if (nir->info.stage == MESA_SHADER_VERTEX) cso = dev->pipe->create_vs_state(dev->pipe, &state);
+    else if (nir->info.stage == MESA_SHADER_FRAGMENT) cso = dev->pipe->create_fs_state(dev->pipe, &state);
+    else {
+        struct pipe_compute_state cs = {0};
+        cs.ir_type = PIPE_SHADER_IR_NIR;
+        cs.prog = nir;
+        cs.static_shared_mem = sh->refl.static_shared;
+        cso = dev->pipe->create_compute_state(dev->pipe, &cs);
+    }
+    free(state.error_message);
+    static int logged;
+    if (logged < 16) {
+        logged++;
+        fprintf(stderr, "vmg: %s: folded variant for textures 0x%x%s\n", sh->name, mask, cso ? "" : " not made");
+    }
+    if (cso && sh->fold_vars < sizeof sh->fold_var / sizeof sh->fold_var[0]) {
+        sh->fold_var[sh->fold_vars].mask = mask;
+        sh->fold_var[sh->fold_vars].attached = attached;
+        sh->fold_var[sh->fold_vars++].cso = cso;
+    }
     return cso;
 }
 

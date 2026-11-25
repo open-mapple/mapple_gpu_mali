@@ -389,6 +389,14 @@ VM_CATCH_ALL(VMTexture)
 - (NSData *)noCopyData { return _noCopyBytes ? [NSData dataWithBytesNoCopy:_noCopyBytes length:_noCopyLength freeWhenDone:NO] : nil; }
 
 - (BOOL)memorylessShared { return _backing != nil; }
+// Tests (tests/foldtex.m): sample this texture as a surface with rows of bpr bytes, folded (VMG_FOLDED_TEX=1).
+- (BOOL)vmgFoldForTest:(NSUInteger)bpr {
+    __block bool ok = false;
+    VMDevice *d = (VMDevice *)self.device;
+    vmg_texture *t = self.vmg;
+    [d gpuSync:^{ ok = vmg_texture_fold_for_test(d.vmg, t, (unsigned)bpr); }];
+    return ok;
+}
 - (void)unshareMemoryless {
     vmg_texture_desc td = VMTextureDesc(_desc);
     vmg_texture *t = vmg_texture_create(_strongDevice.vmg, &td);

@@ -86,6 +86,8 @@ vmg_texture *vmg_texture_create_view(vmg_device *dev, vmg_texture *parent, unsig
 void vmg_texture_release(vmg_device *dev, vmg_texture *tex);
 // The texture is a copy of its IOSurface/buffer (the driver could not alias it): copied in and out by the CPU.
 bool vmg_texture_is_copied(vmg_texture *tex);
+// Tests: tex's contents re-laid as a surface with rows of bpr bytes and sampled folded (VMG_FOLDED_TEX=1).
+bool vmg_texture_fold_for_test(vmg_device *dev, vmg_texture *tex, unsigned bpr);
 // GPU queue. Region in texels of `level`; slice = array layer / cube face / 3D z for 2D regions (depth = 1).
 void vmg_texture_write(vmg_device *dev, vmg_texture *tex, unsigned level, unsigned slice, uint32_t x, uint32_t y,
                        uint32_t z, uint32_t w, uint32_t h, uint32_t d, const void *data, size_t row_pitch, size_t image_pitch);

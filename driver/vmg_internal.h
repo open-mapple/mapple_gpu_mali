@@ -16,6 +16,8 @@ struct blitter_context;
 
 // Constant buffer 0 of every stage: per-draw system values (layout in vmg_air.c); constant buffer 1: the shader's pool.
 #define VMG_SYSVAL_HEADER 192
+#define VMG_FOLD_UBO 2              // VMG_FOLDED_TEX: constant buffer of the folded textures' sizes (vmg_fold.c)
+#define VMG_FOLD_TABLE_BYTES 640
 // Then the push window: the bytes of small constant buffers (vmg_reflection.push_slots), copied in at each draw.
 #define VMG_PUSH_WINDOW 256
 
@@ -80,6 +82,11 @@ struct vmg_texture {
     // one (lazy_templ, lazy_samples samples); a pass that resolves or discards it draws its samples in tile memory only.
     unsigned lazy_samples;
     struct pipe_resource lazy_templ;
+    // VMG_FOLDED_TEX (vmg_fold.c): an IOSurface rendered in place (res, rows not a multiple of 64 bytes) and sampled
+    // through fold_res, the same memory with 2^fold_shift surface rows of fold_stride_px texels per texture row.
+    struct pipe_resource *fold_res;
+    uint8_t fold, fold_shift;
+    uint32_t fold_stride_px;
 };
 
 // Copied textures (surface_copy): IOSurface/buffer -> texture (to_texture) or back.
@@ -120,6 +127,10 @@ struct vmg_shader {
     struct vmg_isa_input *isa_in;
     // P4/P5 (vmg_bounds.c): vertex shaders evaluated on the CPU for draw bounds; constant-colour clear shaders.
     struct vmg_shader_bounds *bounds;
+    // VMG_FOLDED_TEX: its NIR before finalize_nir, and the variants made from it (folded slots, colour attachments).
+    struct nir_shader *nir_pre;
+    struct { uint32_t mask, attached; void *cso; } fold_var[8];
+    unsigned fold_vars;
 };
 
 struct vmg_render_pipeline {
@@ -192,11 +203,18 @@ struct vmg_device {
     vmg_attachment scale_real[VMG_MAX_COLOR];
     struct vmg_scaled *scaled;
     vmg_texture *tile_scratch[VMG_MAX_COLOR + 1];   // VMG_MSAA_TILE: discarded targets of the current pass
+    void *fold_cso[VMG_STAGES];                      // VMG_FOLDED_TEX: the variant bound for a stage (NULL: the base)
+    uint32_t fold_table[VMG_STAGES][VMG_FOLD_TABLE_BYTES / 4];
 };
 
 struct vmg_scaled { struct vmg_scaled *next; vmg_texture *tex; bool busy; };
 void vmg_scaled_destroy(vmg_device *dev);
 bool vmg_msaa_tile_on(void);
+// vmg_fold.c
+bool vmg_fold_on(void);
+bool vmg_fold_lower(struct nir_shader *nir, uint32_t mask);
+void vmg_fold_table(vmg_device *dev, enum vmg_stage stage, const vmg_shader *sh, uint32_t *table);
+void *vmg_fold_variant(vmg_device *dev, vmg_shader *sh, uint32_t mask, uint32_t attached);
 void vmg_texture_realize(vmg_device *dev, vmg_texture *t);
 
 // vmg_air.c

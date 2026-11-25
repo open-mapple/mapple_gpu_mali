@@ -7,7 +7,7 @@ MESA_CF   = $(filter-out -std=%,$(shell cat $(MESA)/cflags.txt))
 MESA_LD   = $(shell cat $(MESA)/ldflags.txt)
 CFLAGS    = -O1 -g -Wall -Wno-unused-function -Wno-four-char-constants -DVMG_HAVE_LLVMPIPE=1 $(MESA_CF) -I. -Iisa
 OUT       = out/macos
-C_SRC     = vmg_air.c vmg_screen.c vmg_exec.c vmg_bounds.c $(wildcard isa/*.c)
+C_SRC     = vmg_air.c vmg_screen.c vmg_exec.c vmg_bounds.c vmg_fold.c $(wildcard isa/*.c)
 M_SRC     = vmg_formats.m
 OBJ       = $(addprefix $(OUT)/,$(C_SRC:.c=.o) $(M_SRC:.m=.o))
 HDR       = vmg.h vmg_internal.h vmg_llvm.h $(wildcard isa/*.h)
@@ -57,7 +57,7 @@ $(OUT)/phase3: $(SHIM)/tests/phase2.m $(OUT)/libMappleMetal.dylib
 $(OUT)/phase1 $(OUT)/translate $(OUT)/uploads: $(OUT)/%: $(SHIM)/tests/%.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) -I$(SHIM)/src $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -framework Cocoa -o $@
 
-metal: $(OUT)/libMappleMetal.dylib $(addprefix $(OUT)/,$(SHIM_TESTS)) $(OUT)/compute $(OUT)/fbfetch $(OUT)/cafetch-replay $(OUT)/ca $(OUT)/isatest $(OUT)/bounds $(OUT)/rotation $(OUT)/ycbcr $(OUT)/rgb444 $(OUT)/mips $(OUT)/msaa $(OUT)/oom $(OUT)/pitch $(OUT)/passscale $(OUT)/storeaction $(OUT)/msaatile $(OUT)/planetest $(OUT)/xr
+metal: $(OUT)/libMappleMetal.dylib $(addprefix $(OUT)/,$(SHIM_TESTS)) $(OUT)/compute $(OUT)/fbfetch $(OUT)/cafetch-replay $(OUT)/ca $(OUT)/isatest $(OUT)/bounds $(OUT)/rotation $(OUT)/ycbcr $(OUT)/rgb444 $(OUT)/mips $(OUT)/msaa $(OUT)/oom $(OUT)/pitch $(OUT)/passscale $(OUT)/storeaction $(OUT)/msaatile $(OUT)/foldtex $(OUT)/planetest $(OUT)/xr
 	@$(if $(SHIM_TESTS),:,echo "metal: $(SHIM)/tests is missing, phase1, phase3, translate and uploads not built")
 test-metal: metal
 	@for t in $(SHIM_TESTS); do echo "== $$t (llvmpipe)"; $(OUT)/$$t | tail -2 || exit 1; done
@@ -86,6 +86,8 @@ $(OUT)/passscale: tests/passscale.m $(OUT)/libMappleMetal.dylib
 $(OUT)/storeaction: tests/storeaction.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
 $(OUT)/msaatile: tests/msaatile.m $(OUT)/libMappleMetal.dylib
+	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
+$(OUT)/foldtex: tests/foldtex.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
 $(OUT)/xr: tests/xr.m $(OUT)/libMappleMetal.dylib
 	@$(CC) $(OBJC) $< -L$(OUT) -lMappleMetal -Wl,-rpath,@executable_path $(FRAMEWORKS) -o $@
