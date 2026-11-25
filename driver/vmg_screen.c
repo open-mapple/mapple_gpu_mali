@@ -29,6 +29,7 @@
 #include "compiler/nir/nir_serialize.h"
 #include <unistd.h>
 #include <sys/stat.h>
+#include <os/log.h>
 #include "drm-uapi/drm_fourcc.h"
 #include "panfrost/pan_public.h"
 #if VMG_HAVE_LLVMPIPE
@@ -45,38 +46,74 @@
 static uint32_t rasterizer_hash(const void *key) { return _mesa_hash_data(key, sizeof(struct pipe_rasterizer_state)); }
 static bool rasterizer_equal(const void *a, const void *b) { return !memcmp(a, b, sizeof(struct pipe_rasterizer_state)); }
 
+static bool can_append(const char *path)
+{
+    FILE *f = fopen(path, "a");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+// One os_log line per stderr line (stderr is line buffered).
+static int oslog_write(void *log, const char *buf, int n)
+{
+    int len = n > 0 && buf[n - 1] == '\n' ? n - 1 : n;
+    os_log((os_log_t)log, "%{public}.*s", len, buf);
+    return n;
+}
+
 // Variables for processes we do not start (backboardd): KEY=VALUE lines, without overriding the environment.
 static void load_env_file_once(void)
 {
     // In the bundle first: every process that loads the driver may read it (backboardd's sandbox may not reach /var/root).
     FILE *f = fopen("/System/Library/Extensions/MappleMTLDriver.bundle/vmg.env", "r");
+    int bundle_errno = f ? 0 : errno;
     if (!f) f = fopen("/private/var/root/viva-tests/vmg.env", "r");
-    if (!f) return;
-    char line[256];
-    while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
-        char *eq = strchr(line, '=');
-        if (line[0] == '#' || !eq || eq == line) continue;
-        *eq = 0;
-        setenv(line, eq + 1, 0);
+    if (!f) {
+        // A sandbox that refuses the file gets none of its variables, VMG_STDERR included: say so where it can be seen.
+        os_log(os_log_create("org.openmapple.vmg", "stderr"), "%{public}s: vmg.env not readable (%{public}s)",
+               getprogname(), strerror(bundle_errno));
+    } else {
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *eq = strchr(line, '=');
+            if (line[0] == '#' || !eq || eq == line) continue;
+            *eq = 0;
+            setenv(line, eq + 1, 0);
+        }
+        fclose(f);
     }
-    fclose(f);
     // VMG_STDERR=PATH: the driver's messages of processes whose stderr goes nowhere (backboardd), appended to PATH.
     // VMG_STDERR=auto: /private/var/tmp/vmgerr.<name>.<pid>, else the same in the process's own temporary directory
     // (sandboxed processes such as chronod or WidgetRenderer may write only there).
+    // VMG_STDERR=oslog, or auto when neither file can be opened: os_log, subsystem org.openmapple.vmg (log stream
+    // --predicate 'subsystem == "org.openmapple.vmg"'). Either way the chosen path is logged there once.
     const char *err = getenv("VMG_STDERR");
     if (err && *err) {
-        char path[1024], dir[PATH_MAX] = "";
+        char path[1024] = "", dir[PATH_MAX] = "";
         if (!strcmp(err, "auto")) {
             snprintf(path, sizeof path, "/private/var/tmp/vmgerr.%s.%d", getprogname(), (int)getpid());
-            FILE *f = fopen(path, "a");
-            if (f) fclose(f);
-            else if (confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir))
-                snprintf(path, sizeof path, "%svmgerr.%s.%d", dir, getprogname(), (int)getpid());
-        } else {
+            if (!can_append(path)) {
+                path[0] = 0;
+                if (confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) {
+                    snprintf(path, sizeof path, "%svmgerr.%s.%d", dir, getprogname(), (int)getpid());
+                    if (!can_append(path)) path[0] = 0;
+                }
+            }
+        } else if (strcmp(err, "oslog")) {
             snprintf(path, sizeof path, "%s.%d", err, (int)getpid());
         }
-        if (freopen(path, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+        os_log_t log = os_log_create("org.openmapple.vmg", "stderr");
+        if (path[0] && freopen(path, "a", stderr)) {
+            setvbuf(stderr, NULL, _IOLBF, 0);
+            os_log(log, "%{public}s: driver messages in %{public}s", getprogname(), path);
+            return;
+        }
+        FILE *f = funopen(log, NULL, oslog_write, NULL, NULL);
+        if (!f) return;
+        setvbuf(f, NULL, _IOLBF, 0);
+        stderr = f;
+        os_log(log, "%{public}s: driver messages here (VMG_STDERR=%{public}s)", getprogname(), err);
     }
 }
 
