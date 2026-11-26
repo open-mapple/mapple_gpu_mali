@@ -177,6 +177,7 @@ TSPixelFormatInfo TSPixelFormatGetInfo(MTLPixelFormat format);
 
 // CAMetalLayer adjustments for layers presenting on our device (VMLayer.m). Idempotent.
 void TSMtlInstallLayerTuning(void);
+void VMLayerPacePresent(id drawable, id<MTLCommandBuffer> cb);   // VMG_LAYER_INFLIGHT
 
 @interface TSMtlInert : _MTLObjectWithLabel
 - (instancetype)initWithDevice:(id<MTLDevice>)device protocols:(NSArray<Protocol *> *)protocols;

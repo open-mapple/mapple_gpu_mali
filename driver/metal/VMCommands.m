@@ -297,6 +297,18 @@ VM_CATCH_ALL(VMCommandBuffer)
     return self;
 }
 - (void)dealloc { if (_surfaces) CFRelease(_surfaces); if (_written) CFRelease(_written); }
+- (void)presentDrawable:(id<MTLDrawable>)drawable {
+    VMLayerPacePresent(drawable, self);
+    [super presentDrawable:drawable];
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {
+    VMLayerPacePresent(drawable, self);
+    [super presentDrawable:drawable atTime:time];
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)duration {
+    VMLayerPacePresent(drawable, self);
+    [super presentDrawable:drawable afterMinimumDuration:duration];
+}
 - (id<MTLDevice>)device { return [(id<MTLCommandQueue>)[self commandQueue] device]; }
 
 - (void)recordCommand:(dispatch_block_t)command {

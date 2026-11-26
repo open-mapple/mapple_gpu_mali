@@ -55,6 +55,57 @@ static int TSDisplaySync(void) {
     return v;
 }
 
+// VMG_LAYER_INFLIGHT=N: a layer on our device has at most N drawables whose presenting command buffer is not done;
+// nextDrawable waits (1 s at most) for one to finish. CoreAnimation takes a drawable back once it is on screen, while
+// the GPU work queued for it may not even have started: a poster nobody composited kept 64 command buffers queued.
+@interface VMDrawablePace : NSObject
+@end
+@implementation VMDrawablePace {
+    dispatch_semaphore_t _sem;
+    _Atomic bool _done;
+}
+- (instancetype)initWithSemaphore:(dispatch_semaphore_t)sem {
+    if ((self = [super init])) _sem = sem;
+    return self;
+}
+- (void)finish {
+    if (!atomic_exchange(&_done, true)) dispatch_semaphore_signal(_sem);
+}
+- (void)dealloc { [self finish]; }   // never presented, or its command buffer released before completing
+@end
+
+static const void *const kVMPaceSem = &kVMPaceSem, *const kVMPaceToken = &kVMPaceToken;
+
+static long VMLayerInflight(void) {
+    static long n = -1;
+    if (n < 0) {
+        vmg_load_env();
+        const char *e = getenv("VMG_LAYER_INFLIGHT");
+        n = e ? MAX(atol(e), 0) : 0;
+    }
+    return n;
+}
+
+static VMDrawablePace *VMLayerPaceWait(CAMetalLayer *layer) {
+    long n = VMLayerInflight();
+    if (!n || ![layer.device isKindOfClass:[VMDevice class]]) return nil;
+    dispatch_semaphore_t sem;
+    @synchronized(layer) {
+        sem = objc_getAssociatedObject(layer, kVMPaceSem);
+        if (!sem) {
+            sem = dispatch_semaphore_create(n);
+            objc_setAssociatedObject(layer, kVMPaceSem, sem, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return nil;   // took no slot
+    return [[VMDrawablePace alloc] initWithSemaphore:sem];
+}
+
+void VMLayerPacePresent(id drawable, id<MTLCommandBuffer> cb) {
+    VMDrawablePace *t = drawable ? objc_getAssociatedObject(drawable, kVMPaceToken) : nil;
+    if (t) [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { [t finish]; }];
+}
+
 static void (*gSetMaxDrawables)(id, SEL, NSUInteger);
 static void (*gSetDevice)(id, SEL, id);
 static id (*gNextDrawable)(id, SEL);
@@ -72,9 +123,12 @@ static id TSNextDrawable(CAMetalLayer *self, SEL _cmd) {
                        1,
 #endif
                        self.presentsWithTransaction, self.opaque, (unsigned long)self.pixelFormat);
-    if (!gTSMtlStatsOn && !VMTraceFrameOn()) return gNextDrawable(self, _cmd);
-    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    bool timed = gTSMtlStatsOn || VMTraceFrameOn();
+    uint64_t t0 = timed ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    VMDrawablePace *pace = VMLayerPaceWait(self);
     id d = gNextDrawable(self, _cmd);
+    if (pace && d) objc_setAssociatedObject(d, kVMPaceToken, pace, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!timed) return d;
     uint64_t us = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000;
     atomic_fetch_add_explicit(&gVMDrawableWaitUs, us, memory_order_relaxed);
     atomic_fetch_add_explicit(&gVMDrawableWaits, 1, memory_order_relaxed);
