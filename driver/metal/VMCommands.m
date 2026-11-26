@@ -535,13 +535,16 @@ static void VMTraceFramePrint(VMCommandBuffer *cb, VMFrameTrace *t, uint64_t don
     if (total < VMTraceFrameMs()) return;
     fprintf(stderr, "vmg: cb %llu '%s' %.1f ms: queue %.1f replay %.1f flush %.1f gpu %.1f | %u passes %u draws %u dispatches "
             "%u blits, copies %u in (%llu KB) %u out (%llu KB), bounded %u (%llu kpx less) clears %u scaled %u discarded %u tile %u | %llu jobs, create_bo %llu "
-            "gem_close %llu wait_bo %llu sync_wait %llu import_surf %llu | t %.3f nextDrawable %u waited %.1f ms\n", (unsigned long long)seq, cb.label ? cb.label.UTF8String : "", total,
+            "gem_close %llu wait_bo %llu sync_wait %llu import_surf %llu | cpu draws %.2f (bounds %.2f bind %.2f vbo %.2f) "
+            "hash %.2f ms %llu KB | t %.3f nextDrawable %u waited %.1f ms\n", (unsigned long long)seq, cb.label ? cb.label.UTF8String : "", total,
             VMAbsMs(t->start - t->commit), VMAbsMs(t->replayed - t->start), VMAbsMs(t->flushed - t->replayed),
             VMAbsMs(done - t->flushed), t->st.passes, t->st.draws, t->st.dispatches, t->st.blits, t->st.copy_in,
             (unsigned long long)(t->st.copy_in_bytes >> 10), t->st.copy_out, (unsigned long long)(t->st.copy_out_bytes >> 10),
             t->st.bounded_draws, (unsigned long long)(t->st.bounded_px / 1000), t->st.clear_draws, t->st.scaled_passes, t->st.discarded, t->st.tile_msaa, (unsigned long long)t->jobs, (unsigned long long)t->calls[VGPU_SEL_CREATE_BO],
             (unsigned long long)t->calls[VGPU_SEL_GEM_CLOSE], (unsigned long long)t->calls[VGPU_SEL_WAIT_BO],
             (unsigned long long)t->calls[VGPU_SEL_SYNCOBJ_WAIT], (unsigned long long)t->calls[VGPU_SEL_IMPORT_IOSURFACE],
+            VMAbsMs(t->st.draw_abs), VMAbsMs(t->st.bounds_abs), VMAbsMs(t->st.bind_abs), VMAbsMs(t->st.vbo_abs),
+            VMAbsMs(t->st.hash_abs), (unsigned long long)(t->st.hash_bytes >> 10),
             VMAbsMs(done) / 1000, (unsigned)dwn, dwu / 1000.0);
 }
 

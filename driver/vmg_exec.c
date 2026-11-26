@@ -2,6 +2,7 @@
 // Mapple Metal - Gallium back-end: command execution on the GPU queue (render passes, draws, dispatches, blits,
 // fences). See vmg.h.
 #include <time.h>
+#include <mach/mach_time.h>
 #include "vmg_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -346,6 +347,14 @@ static void ycbcr_copy_in(vmg_device *dev, vmg_texture *t)
     dev->stats.copy_in_bytes += (uint64_t)w * h * 4;
 }
 
+// The per-stage CPU times of vmg_cb_stats: 0 when VMG_TRACE_FRAME is off.
+static inline uint64_t stage_now(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("VMG_TRACE_FRAME") != NULL;
+    return on ? mach_absolute_time() : 0;
+}
+
 void vmg_texture_sync(vmg_device *dev, vmg_texture *t, bool to_texture)
 {
     if (!t || !t->surface_copy || (!t->surface_id && !t->buffer)) return;
@@ -401,7 +410,9 @@ void vmg_texture_sync(vmg_device *dev, vmg_texture *t, bool to_texture)
         t->buffer_gen = t->buffer->gpu_writes;
         size_t len = (size_t)bpr * (util_format_get_nblocksy(t->res->format, h) - 1) + util_format_get_stride(t->res->format, w);
         if (t->buffer_offset + len <= t->buffer->res->width0) {
+            uint64_t h0 = stage_now();
             uint64_t hash = XXH3_64bits(base, len);
+            if (h0) { dev->stats.hash_abs += mach_absolute_time() - h0; dev->stats.hash_bytes += len; }
             if (t->buffer_hash_valid && hash == t->buffer_hash) return;
             t->buffer_hash = hash;
             t->buffer_hash_valid = true;
@@ -1330,7 +1341,16 @@ static bool draw_as_clear(vmg_device *dev, const vmg_render_pipeline *p, const s
     return true;
 }
 
+static void cmd_draw(vmg_device *dev, const vmg_draw_info *d);
+
 void vmg_cmd_draw(vmg_device *dev, const vmg_draw_info *d)
+{
+    uint64_t t0 = stage_now();
+    cmd_draw(dev, d);
+    if (t0) dev->stats.draw_abs += mach_absolute_time() - t0;
+}
+
+static void cmd_draw(vmg_device *dev, const vmg_draw_info *d)
 {
     dev->stats.draws++;
     vmg_render_pipeline *p = dev->pipeline;
@@ -1338,7 +1358,9 @@ void vmg_cmd_draw(vmg_device *dev, const vmg_draw_info *d)
     struct pipe_context *pipe = dev->pipe;
     // P4: a scissor from the draw's vertices, so the batch (and its tile loads/stores) covers only what is drawn.
     struct pipe_scissor_state bounds;
+    uint64_t t0 = stage_now();
     bool bounded = vmg_bounds_draw(dev, p, d, &bounds);
+    if (t0) dev->stats.bounds_abs += mach_absolute_time() - t0;
     if (bounded && draw_as_clear(dev, p, &bounds)) {
         dev->pass_draws++;
         dev->stats.clear_draws++;
@@ -1359,8 +1381,10 @@ void vmg_cmd_draw(vmg_device *dev, const vmg_draw_info *d)
         pipe->set_scissor_states(pipe, 0, 1, &bounds);
     }
     flush_raster(dev);
+    t0 = stage_now();
     bind_stage(dev, VMG_VERTEX, p->desc.vertex, NULL, 0);
     if (p->desc.fragment) bind_stage(dev, VMG_FRAGMENT, p->desc.fragment, NULL, 0);
+    if (t0) dev->stats.bind_abs += mach_absolute_time() - t0;
     static int trace_cb = -1;
     if (trace_cb < 0) trace_cb = getenv("VMG_TRACE_CB") != NULL;
     if (trace_cb) {
@@ -1419,7 +1443,9 @@ void vmg_cmd_draw(vmg_device *dev, const vmg_draw_info *d)
         ind.draw_count = 1;
         ind.stride = d->index_buffer ? 20 : 16;
     }
+    t0 = stage_now();
     pipe->draw_vbo(pipe, &info, 0, d->indirect ? &ind : NULL, &draw, 1);
+    if (t0) dev->stats.vbo_abs += mach_absolute_time() - t0;
     stage_images_written(dev, VMG_VERTEX, p->desc.vertex);
     if (p->desc.fragment) stage_images_written(dev, VMG_FRAGMENT, p->desc.fragment);
     if (bounded) pipe->set_scissor_states(pipe, 0, 1, &dev->scissor);

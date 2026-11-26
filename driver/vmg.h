@@ -329,6 +329,9 @@ typedef struct {
     uint32_t scaled_passes;                 // passes drawn at a fraction of their size (vmg_pass_desc.scale)
     uint32_t discarded;                     // attachments a pass did not write back (dontCare store, memoryless, resolve-only)
     uint32_t tile_msaa;                     // multisampled attachments drawn in tile memory only (VMG_MSAA_TILE)
+    // CPU time (mach_absolute_time units) in vmg_cmd_draw, and inside it in the draw bounds, binding the stages,
+    // Panfrost's draw_vbo; and hashing buffer textures (any caller), with the bytes hashed. Only with VMG_TRACE_FRAME.
+    uint64_t draw_abs, bounds_abs, bind_abs, vbo_abs, hash_abs, hash_bytes;
 } vmg_cb_stats;
 void vmg_stats_take(vmg_device *dev, vmg_cb_stats *out);
 // timeout_ns: 0 = poll; UINT64_MAX = forever. Returns true when signalled.
