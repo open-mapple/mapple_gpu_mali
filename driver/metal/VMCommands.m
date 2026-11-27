@@ -494,6 +494,7 @@ static BOOL VMTraceEvents(void) {
 @implementation VMCommandQueue {
     __weak VMDevice *_device;
     NSUInteger _gpuPriority, _backgroundGPUPriority;
+    dispatch_queue_t _completionDispatch;
 }
 VM_CATCH_ALL(VMCommandQueue)
 
@@ -508,6 +509,23 @@ VM_CATCH_ALL(VMCommandQueue)
 - (void)setGPUPriority:(NSUInteger)priority { _gpuPriority = priority; }
 - (NSUInteger)backgroundGPUPriority { return _backgroundGPUPriority; }
 - (void)setBackgroundGPUPriority:(NSUInteger)priority { _backgroundGPUPriority = priority; }
+- (NSUInteger)getGPUPriority { return _gpuPriority; }
+- (NSUInteger)getBackgroundGPUPriority { return _backgroundGPUPriority; }
+- (BOOL)_setGPUPriority:(NSUInteger)priority backgroundPriority:(NSUInteger)background {
+    _gpuPriority = priority;
+    _backgroundGPUPriority = background;
+    return YES;
+}
+- (BOOL)setGPUPriority:(NSUInteger)priority offset:(NSUInteger)offset { _gpuPriority = priority; return YES; }
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority offset:(NSUInteger)offset { _backgroundGPUPriority = priority; return YES; }
+// Completion handlers (and the completed status) of this queue's command buffers on `queue`, in order, as IOGPU's
+// notification queue delivers them (CoreMedia's CMMTLCommandQueue sets one).
+- (void)setCompletionQueue:(dispatch_queue_t)queue {
+    @synchronized(self) { _completionDispatch = queue; }
+}
+- (dispatch_queue_t)vmCompletionDispatch {
+    @synchronized(self) { return _completionDispatch; }
+}
 - (id<MTLCommandBuffer>)commandBuffer { return [[VMCommandBuffer alloc] initWithQueue:self retainedReferences:YES]; }
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences { return [[VMCommandBuffer alloc] initWithQueue:self retainedReferences:NO]; }
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)desc {
@@ -571,7 +589,10 @@ static void VMDidComplete(VMDevice *device, VMCommandQueue *queue, VMCommandBuff
     vmg_fence_release(device.vmg, fence);
     [cb endSurfaceUse];
     [cb releaseKept];
-    [queue commandBufferDidComplete:cb startTime:start completionTime:mach_absolute_time() error:cb.vmgError];
+    uint64_t end = mach_absolute_time();
+    dispatch_queue_t q = [queue vmCompletionDispatch];
+    if (q) dispatch_async(q, ^{ [queue commandBufferDidComplete:cb startTime:start completionTime:end error:cb.vmgError]; });
+    else [queue commandBufferDidComplete:cb startTime:start completionTime:end error:cb.vmgError];
 }
 
 // VMG_POLL_COMPLETION=1 (comparisons): the GPU queue polls the fence every 100 us without blocking. Each poll is a

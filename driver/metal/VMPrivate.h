@@ -301,6 +301,7 @@ BOOL VMCaptureFile(const char *name);
 @end
 
 @interface VMCommandQueue : _MTLCommandQueue <MTLCommandQueue>
+- (dispatch_queue_t)vmCompletionDispatch;
 @end
 
 @interface VMCommandBuffer : _MTLCommandBuffer <MTLCommandBuffer>
