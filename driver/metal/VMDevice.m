@@ -588,13 +588,11 @@ static BOOL VMStrictFailure(NSString *failure, NSError **error) {
         handler(s, nil, error);
     });
 }
-// Archives hold native binaries of other GPUs: refuse files (clients compile instead), as metal-shim does.
+// Archives hold native binaries of other GPUs and pipelines here never read them: a file's archive opens empty.
+// Refusing it (nil) aborted Camera, which puts the archive into binaryArchives unchecked (CAMLiquidShutterRenderer).
 - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)desc error:(NSError **)error {
-    if (!desc.url) return [super newBinaryArchiveWithDescriptor:desc error:error];
-    if (error)
-        *error = [NSError errorWithDomain:MTLBinaryArchiveDomain code:MTLBinaryArchiveErrorInvalidFile
-                                 userInfo:@{NSLocalizedDescriptionKey: @"Binary archives are not supported; functions are compiled instead"}];
-    return nil;
+    if (desc.url) desc = [MTLBinaryArchiveDescriptor new];
+    return [super newBinaryArchiveWithDescriptor:desc error:error];
 }
 - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)desc
                                                        maxCommandCount:(NSUInteger)count options:(MTLResourceOptions)options {
