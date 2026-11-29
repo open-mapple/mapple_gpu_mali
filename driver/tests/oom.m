@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A refused GPU allocation is never fatal. In the mock kernel, CREATE_BO number k fails (as the kernel refuses past its
 // limit), for every k a clean run makes: one child process per k builds a device and pipelines and draws frames (a
-// textured, blended render pass, a compute dispatch, a blit), then the failures stop and two more frames must complete
-// without error. A crash, a hang or a broken frame after the failures fails k.
+// textured, blended render pass, a compute dispatch, a blit, after a CPU upload to the texture: an AFBC texture's goes
+// through a staging texture), then the failures stop and two more frames must complete without error. A crash, a hang or a broken frame after the failures fails k.
 // Usage: VMG_DRIVER=panfrost VGPU_BACKEND=mock oom [window]   (window: CREATE_BO calls failing in a row, default 1)
 #import <Metal/Metal.h>
 #include <spawn.h>
@@ -28,6 +28,9 @@ enum { N = 64 };
 // One frame; true when its command buffer completed without error.
 static bool frame(id<MTLDevice> dev, id<MTLRenderPipelineState> rp, id<MTLComputePipelineState> cp, id<MTLTexture> tex,
                   id<MTLTexture> rt, id<MTLBuffer> out, id<MTLSamplerState> smp, id<MTLCommandQueue> q) {
+    static uint32_t px[N * N];
+    for (unsigned i = 0; i < N * N; i++) px[i] = 0xff000000u | i;
+    [tex replaceRegion:MTLRegionMake2D(0, 0, N, N) mipmapLevel:0 withBytes:px bytesPerRow:N * 4];
     id<MTLCommandBuffer> cb = [q commandBuffer];
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     pd.colorAttachments[0].texture = rt;

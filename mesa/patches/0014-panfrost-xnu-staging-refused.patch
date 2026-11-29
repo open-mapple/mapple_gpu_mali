@@ -1,0 +1,21 @@
+XNU (Open Mapple): a refused staging texture (an AFBC texture mapped for the CPU) fails the map instead of
+asserting and reading through NULL; texture_subdata then writes nothing.
+
+diff --git a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -1648,7 +1648,13 @@
+        drm_is_afrc(rsrc->modifier)) {
+       struct panfrost_resource *staging =
+          pan_alloc_staging(ctx, rsrc, level, box);
+-      assert(staging);
++      /* XNU (Open Mapple): a refused staging texture fails the map (texture_subdata then writes nothing) */
++      if (!staging) {
++         pipe_resource_reference(&transfer->base.resource, NULL);
++         ralloc_free(transfer);
++         *out_transfer = NULL;
++         return NULL;
++      }
+ 
+       /* Staging resources have one LOD: level 0. Query the strides
+        * on this LOD.
