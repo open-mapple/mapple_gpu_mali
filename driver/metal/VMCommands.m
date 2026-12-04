@@ -391,7 +391,7 @@ VM_CATCH_ALL(VMCommandBuffer)
 }
 static void VMBumpSeed(const void *value, void *ctx) {
     IOSurfaceRef s = (IOSurfaceRef)value;
-    if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) IOSurfaceUnlock(s, 0, NULL);
+    if (IOSurfaceLock(s, 0, NULL) == 0) IOSurfaceUnlock(s, 0, NULL);
 }
 - (void)bumpPlanarSeeds {
     [_lock lock];
