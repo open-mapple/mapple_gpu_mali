@@ -267,6 +267,16 @@ id<MTLComputeCommandEncoder> VMNewComputeEncoder(VMCommandBuffer *cb) { return [
 
 enum { VMInlineChunk = 64 << 10, VMInlineAlign = 16 };
 
+// A planar surface (4:2:0, RenderBox's 4:4:4) the GPU writes in place gets a write lock and unlock at completion, so
+// its seed moves as a CPU writer's would: readers that sample it through a converted copy (backboardd's 4:2:0 path)
+// convert again only when the seed moves, and kept the first frame of the camera's video preview.
+// VMG_NO_SEED_BUMP=1: no bump, as before.
+static BOOL VMBumpPlanarSeeds(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("VMG_NO_SEED_BUMP") == NULL;
+    return on;
+}
+
 @implementation VMCommandBuffer {
     NSMutableArray<dispatch_block_t> *_commands;
     NSMutableArray *_keep;
@@ -274,6 +284,7 @@ enum { VMInlineChunk = 64 << 10, VMInlineAlign = 16 };
     CFMutableSetRef _surfaces;
     CFMutableSetRef _written;          // IOSurfaces the GPU writes
     BOOL _writesCopiedSurface;         // one of them through a copied texture (CPU copy-out during the replay)
+    CFMutableSetRef _planarSeeds;      // planar ones written in place: their seed is bumped at completion
     VMBuffer *_inline;
     NSUInteger _inlineUsed;
     NSMutableArray<VMBuffer *> *_inlineChunks;   // back to the device's pool at completion
@@ -296,7 +307,11 @@ VM_CATCH_ALL(VMCommandBuffer)
     }
     return self;
 }
-- (void)dealloc { if (_surfaces) CFRelease(_surfaces); if (_written) CFRelease(_written); }
+- (void)dealloc {
+    if (_surfaces) CFRelease(_surfaces);
+    if (_written) CFRelease(_written);
+    if (_planarSeeds) CFRelease(_planarSeeds);
+}
 - (void)presentDrawable:(id<MTLDrawable>)drawable {
     VMLayerPacePresent(drawable, self);
     [super presentDrawable:drawable];
@@ -368,7 +383,24 @@ VM_CATCH_ALL(VMCommandBuffer)
     if (!_written) _written = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);
     CFSetAddValue(_written, surface);
     if (vmg_texture_is_copied(((VMTexture *)texture).vmg)) _writesCopiedSurface = YES;
+    else if (IOSurfaceGetPlaneCount(surface) > 1 && VMBumpPlanarSeeds()) {
+        if (!_planarSeeds) _planarSeeds = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);
+        CFSetAddValue(_planarSeeds, surface);
+    }
     [_lock unlock];
+}
+static void VMBumpSeed(const void *value, void *ctx) {
+    IOSurfaceRef s = (IOSurfaceRef)value;
+    if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) IOSurfaceUnlock(s, 0, NULL);
+}
+- (void)bumpPlanarSeeds {
+    [_lock lock];
+    CFMutableSetRef set = _planarSeeds;
+    _planarSeeds = NULL;
+    [_lock unlock];
+    if (!set) return;
+    CFSetApplyFunction(set, VMBumpSeed, NULL);
+    CFRelease(set);
 }
 - (BOOL)writesSurface { return _written != NULL; }
 
@@ -587,6 +619,7 @@ static void VMDidComplete(VMDevice *device, VMCommandQueue *queue, VMCommandBuff
         cb.vmgTrace = NULL;
     }
     vmg_fence_release(device.vmg, fence);
+    [cb bumpPlanarSeeds];
     [cb endSurfaceUse];
     [cb releaseKept];
     uint64_t end = mach_absolute_time();
