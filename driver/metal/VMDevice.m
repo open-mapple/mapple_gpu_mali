@@ -155,6 +155,75 @@ static void VMCapTraceInstall(Class device) {
     }
 }
 
+// SPI MTLTextureLayout, asked for by ImageIO's .atx writer and reader, CoreAnimation's compressed images and CoreUI.
+// This device's "tiled" memory is linear, the layout newTextureWithBytesNoCopy: reads: mip levels one after another,
+// rows of blocks. The watermark is stored in every .atx file; the reader refuses files whose watermark differs (an
+// Apple GPU's, or the empty files written while this device had no layout).
+typedef struct { uint64_t w[2]; } VMWatermark;
+
+@interface VMTextureLayout : NSObject
+- (instancetype)initWithDescriptor:(MTLTextureDescriptor *)desc;
+@end
+
+@implementation VMTextureLayout {
+    TSPixelFormatInfo _pf;
+    NSUInteger _w, _h, _levels, _size;
+}
+- (instancetype)initWithDescriptor:(MTLTextureDescriptor *)desc {
+    _pf = TSPixelFormatGetInfo(desc.pixelFormat);
+    if (!_pf.bytesPerBlock || desc.textureType != MTLTextureType2D || desc.arrayLength != 1 || desc.sampleCount > 1)
+        return nil;
+    if (!(self = [super init])) return nil;
+    _w = desc.width; _h = desc.height; _levels = MAX(desc.mipmapLevelCount, 1);
+    _size = [self offsetOfLevel:_levels];
+    return self;
+}
+- (NSUInteger)blocksWide:(NSUInteger)level { return (MAX(_w >> level, 1) + _pf.blockWidth - 1) / _pf.blockWidth; }
+- (NSUInteger)blocksHigh:(NSUInteger)level { return (MAX(_h >> level, 1) + _pf.blockHeight - 1) / _pf.blockHeight; }
+- (NSUInteger)offsetOfLevel:(NSUInteger)level {
+    NSUInteger off = 0;
+    for (NSUInteger l = 0; l < level; l++) off += [self blocksWide:l] * [self blocksHigh:l] * _pf.bytesPerBlock;
+    return off;
+}
+- (NSUInteger)size { return _size; }
+- (NSUInteger)alignment { return 16384; }
+- (VMWatermark)watermark { return (VMWatermark){ { 0x4d6170706c65564dull, 0x4c696e6561723031ull } }; }   // "MappleVM" "Linear01"
+- (MTLSize)copyGranularity { return MTLSizeMake(_pf.blockWidth, _pf.blockHeight, 1); }
+- (void)initializeTextureMemory:(void *)memory { memset(memory, 0, _size); }
+- (void)finalizeTextureMemory:(void *)memory {}
+// Calls one block row at a time: copy(texture row, linear row, bytes).
+- (void)rowsOfLevel:(NSUInteger)level region:(MTLRegion)r linearBytesPerRow:(NSUInteger)lbpr
+               copy:(void (^)(NSUInteger tex, NSUInteger lin, NSUInteger n))copy {
+    if (level >= _levels) return;
+    NSUInteger bw = [self blocksWide:level], bh = [self blocksHigh:level], bpb = _pf.bytesPerBlock;
+    NSUInteger x0 = r.origin.x / _pf.blockWidth, y0 = r.origin.y / _pf.blockHeight;
+    NSUInteger x1 = MIN((r.origin.x + r.size.width + _pf.blockWidth - 1) / _pf.blockWidth, bw);
+    NSUInteger y1 = MIN((r.origin.y + r.size.height + _pf.blockHeight - 1) / _pf.blockHeight, bh);
+    if (x0 >= x1) return;
+    NSUInteger base = [self offsetOfLevel:level];
+    for (NSUInteger y = y0; y < y1; y++)
+        copy(base + (y * bw + x0) * bpb, (y - y0) * lbpr, (x1 - x0) * bpb);
+}
+- (void)copyFromLinearBytes:(const void *)bytes linearOffset:(NSUInteger)offset linearBytesPerRow:(NSUInteger)row
+        linearBytesPerImage:(NSUInteger)image toTextureMemory:(void *)memory textureSlice:(NSUInteger)slice
+               textureLevel:(NSUInteger)level textureRegion:(MTLRegion)region {
+    if (slice) return;
+    const uint8_t *src = (const uint8_t *)bytes + offset;
+    [self rowsOfLevel:level region:region linearBytesPerRow:row copy:^(NSUInteger tex, NSUInteger lin, NSUInteger n) {
+        memcpy((uint8_t *)memory + tex, src + lin, n);
+    }];
+}
+- (void)copyFromTextureMemory:(const void *)memory textureSlice:(NSUInteger)slice textureLevel:(NSUInteger)level
+                textureRegion:(MTLRegion)region toLinearBytes:(void *)bytes linearOffset:(NSUInteger)offset
+            linearBytesPerRow:(NSUInteger)row linearBytesPerImage:(NSUInteger)image {
+    if (slice) return;
+    uint8_t *dst = (uint8_t *)bytes + offset;
+    [self rowsOfLevel:level region:region linearBytesPerRow:row copy:^(NSUInteger tex, NSUInteger lin, NSUInteger n) {
+        memcpy(dst + lin, (const uint8_t *)memory + tex, n);
+    }];
+}
+@end
+
 @interface VMHeap : TSMtlInert <MTLHeap>
 - (instancetype)initWithDevice:(VMDevice *)device descriptor:(MTLHeapDescriptor *)desc;
 @end
@@ -448,10 +517,13 @@ typedef struct { uint64_t type; uint32_t subtype; const char *name; } VMTargetDe
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
     return [[VMTexture alloc] initWithDevice:self descriptor:desc iosurface:surface plane:plane];
 }
+- (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)desc isHeapOrBufferBacked:(BOOL)backed {
+    return [[VMTextureLayout alloc] initWithDescriptor:desc];
+}
 // SPI: CoreAnimation's compressed images (CA::OGL::MetalContext::update_texture, the ASTC .atx snapshots of the lock
-// screen posters). On Apple GPUs the bytes are in the GPU's own tiled layout; this device makes no texture layouts
-// (newTextureLayoutWithDescriptor: answers nil), so ImageIO hands them over linear: rows of blocks, mip levels one after
-// another. They are copied into an ordinary texture; the deallocator gets them back when the texture is released.
+// screen posters). On Apple GPUs the bytes are in the GPU's own tiled layout; here they are in VMTextureLayout's,
+// which is linear: rows of blocks, mip levels one after another. They are copied into an ordinary texture; the
+// deallocator gets them back when the texture is released.
 - (id<MTLTexture>)newTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)desc
                                 deallocator:(void (^)(void *, NSUInteger))deallocator {
     if (desc.textureType != MTLTextureType2D || desc.arrayLength != 1) {

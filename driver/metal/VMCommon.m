@@ -184,7 +184,7 @@ static BOOL TSCatchAllRespondsTo(id self, SEL sel) {
     // Required methods of public protocols are always "implemented" (by the catch-all); optional ones are reported
     // missing so apps take their fallback paths. Mapple: so are the methods of private protocols (MTLDeviceSPI, ...)
     // we do not implement: system frameworks (QuartzCore) probe them and would otherwise get nil from a path they
-    // believe works (newTextureLayoutWithDescriptor:..., newResourceGroupFromResources:...).
+    // believe works (newResourceGroupFromResources:...).
     for (Protocol *p in TSProtocolsOf(self)) {
         const char *name = protocol_getName(p);
         if (strstr(name, "SPI") || strstr(name, "Internal") || strstr(name, "Private")) continue;
