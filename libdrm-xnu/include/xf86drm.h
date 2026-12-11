@@ -957,6 +957,7 @@ extern int drmSyncobjReleaseXNU(int fd, uint32_t handle);
  * readers wait for it until a fence is copied into the syncobj, or timeout_ms); -ENOTSUP on older kernels.
  * drmSyncobjCopyXNU: dst takes src's current fence (resolves a promise in dst). */
 extern int drmSurfacePromiseXNU(int fd, const uint32_t *surface_ids, uint32_t count, uint32_t timeout_ms, uint32_t *handle);
+extern int drmSurfaceDamageXNU(int fd, const void *rects, uint32_t count);   // struct vgpu_damage_rect[count]
 extern int drmSyncobjCopyXNU(int fd, uint32_t dst, uint32_t src);
 #endif
 extern int drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles,

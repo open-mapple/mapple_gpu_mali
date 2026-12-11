@@ -20,7 +20,7 @@
 #define VGPU_SERVICE_CLASS   "MappleGPUAccelerator"   // subclass of IOAcceleratorES (Metal matches that class)
 #define VGPU_CLIENT_TYPE     0x76677075u           // 'vgpu'
 #define VGPU_UAPI_MAJOR      1
-#define VGPU_UAPI_MINOR      2
+#define VGPU_UAPI_MINOR      3
 #define VGPU_TRAP_CALL       0                     // IOConnectTrap2 index (minor >= 1)
 #define VGPU_MAP_COMPLETION  0x10000u              // IOConnectMapMemory64 type: struct vgpu_completion (minor >= 2)
 
@@ -54,6 +54,7 @@ enum vgpu_selector {
     VGPU_SEL_IMPORT_USERPTR,        // struct vgpu_import_userptr       (Mapple: newBufferWithBytesNoCopy; pages wired)
     VGPU_SEL_SUBMIT_BATCH,          // struct vgpu_submit_batch         (Mapple, minor >= 2: N SUBMITs in one call)
     VGPU_SEL_SURFACE_PROMISE,       // struct vgpu_surface_promise      (Mapple, minor >= 2: K0i)
+    VGPU_SEL_SURFACE_DAMAGE,        // struct vgpu_surface_damage       (Mapple, minor >= 3)
     VGPU_SEL_COUNT
 };
 
@@ -130,6 +131,12 @@ struct vgpu_completion {
 // out_sync = it signals with that fence; RESET/SIGNAL/DESTROY = at once. Unresolved after timeout_ms (0 = 1000,
 // max 5000) it signals with an error. count <= 16.
 struct vgpu_surface_promise { uint64_t surface_ids; uint32_t count, syncobj; uint32_t timeout_ms, pad; };
+
+// The rows [y0, y1) of each IOSurface a command buffer writes (y1 = ~0u: unknown, all), sent before commit returns,
+// so before the compositor's swap: the display then copies only the rows changed (boot-arg mp_idle_damage=1).
+// kIOReturnUnsupported when that is off: the caller stops sending. count <= 16.
+struct vgpu_damage_rect { uint32_t surface_id, y0, y1, pad; };
+struct vgpu_surface_damage { uint64_t rects; uint32_t count, pad; };
 struct vgpu_wait_bo { uint32_t handle, pad; int64_t timeout_ns; };              // absolute, CLOCK_MONOTONIC
 #define VGPU_MADV_WILLNEED 0
 #define VGPU_MADV_DONTNEED 1
@@ -184,6 +191,6 @@ static const uint32_t vgpu_selector_size[VGPU_SEL_COUNT] = {
     sizeof(struct vgpu_syncobj_array), sizeof(struct vgpu_syncobj_array), sizeof(struct vgpu_import_iosurface),
     sizeof(struct vgpu_sync_bo), sizeof(struct vgpu_query_bo_info), sizeof(struct vgpu_jm_ctx), sizeof(struct vgpu_jm_ctx),
     sizeof(struct vgpu_syncobj_transfer), sizeof(struct vgpu_import_userptr), sizeof(struct vgpu_submit_batch),
-    sizeof(struct vgpu_surface_promise),
+    sizeof(struct vgpu_surface_promise), sizeof(struct vgpu_surface_damage),
 };
 #endif

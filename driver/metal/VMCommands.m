@@ -421,6 +421,14 @@ static void VMCollectSurfaceID(const void *value, void *ctx) {
     if (copied || !n) return 0;
     return vmg_surface_promise(device.vmg, ids.bytes, n);
 }
+// The rows of the written IOSurfaces this command buffer's replay wrote, to the kernel (GPU queue, before commit returns).
+- (void)reportWrittenSurfaces:(VMDevice *)device {
+    [_lock lock];
+    NSMutableData *ids = [NSMutableData data];
+    if (_written) CFSetApplyFunction(_written, VMCollectSurfaceID, (__bridge void *)ids);
+    [_lock unlock];
+    vmg_surface_damage(device.vmg, ids.bytes, (unsigned)(ids.length / sizeof(uint32_t)));
+}
 // IOSurface use counts held from commit to completion (from metal-shim). Since kernel 0133 they are visible to other
 // processes (IOSurfaceIsInUse = state page +0x18): an app's CABackingStore then sees its own buffer, or one backboardd
 // is compositing, "in use" until our GPU work completes. VMG_NO_SURFACE_USECOUNT=1 = do not hold them (A/B).
@@ -689,9 +697,9 @@ static void VMWaitCompletion(VMDevice *device, VMCommandQueue *queue, VMCommandB
         if (async_surface < 0) async_surface = getenv("VMG_ASYNC_SURFACE_COMMIT") != NULL;
         if (promises < 0) promises = getenv("VMG_SURFACE_PROMISE") != NULL;
         uint32_t promise = cb.writesSurface && !async_surface && promises ? [cb promiseWrittenSurfaces:device] : 0;
-        void (^submit)(dispatch_block_t) = cb.writesSurface && !async_surface && !promise
-                                               ? ^(dispatch_block_t b) { [device gpuSync:b]; }
-                                               : ^(dispatch_block_t b) { [device gpuAsync:b]; };
+        BOOL sync = cb.writesSurface && !async_surface && !promise;
+        void (^submit)(dispatch_block_t) = sync ? ^(dispatch_block_t b) { [device gpuSync:b]; }
+                                                : ^(dispatch_block_t b) { [device gpuAsync:b]; };
         VMFrameTrace *trace = VMTraceFrameMs() >= 0 ? calloc(1, sizeof *trace) : NULL;
         cb.vmgCommitTime = mach_absolute_time();
         if (trace) trace->commit = cb.vmgCommitTime;
@@ -707,6 +715,7 @@ static void VMWaitCompletion(VMDevice *device, VMCommandQueue *queue, VMCommandB
             // A refused GPU allocation drops what needed it (Mesa does not submit that batch) and fails the command
             // buffer; one refused at encode time is not run at all.
             uint64_t refused = vmg_alloc_failures();
+            vmg_surface_damage_reset(device.vmg);
             if (!cb.vmgRefused) [cb execute];
             if (trace) trace->replayed = mach_absolute_time();
             vmg_fence *fence = NULL;
@@ -723,6 +732,8 @@ static void VMWaitCompletion(VMDevice *device, VMCommandQueue *queue, VMCommandB
                 trace->jobs -= jobs0;
                 cb.vmgTrace = trace;
             }
+            // Only while commit waits for this block: a report after the compositor's swap would land on its next one.
+            if (sync) [cb reportWrittenSurfaces:device];
             vmg_surface_promise_resolve(device.vmg, promise, fence);
             // "Scheduled" after the flush: presentDrawable hands the IOSurface to the compositor from there.
             [cb didScheduleWithStartTime:start endTime:mach_absolute_time() error:nil];

@@ -273,6 +273,11 @@ static int mock_ioctl(void *conn, enum vgpu_selector sel, void *arg, size_t size
         c->syncobj[a->syncobj] = 1;
         break;
     }
+    case VGPU_SEL_SURFACE_DAMAGE: {
+        struct vgpu_surface_damage *a = arg;
+        if (!a->count || a->count > 16 || !a->rects) ret = -EINVAL;
+        break;
+    }
     case VGPU_SEL_WAIT_BO: {
         struct vgpu_wait_bo *a = arg;
         if (!bo(c, a->handle)) ret = -ENOENT;   // idle: nothing ever runs

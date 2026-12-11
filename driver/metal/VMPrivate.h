@@ -317,6 +317,7 @@ BOOL VMCaptureFile(const char *name);
 @property (readonly) BOOL writesSurface;
 // Commit: a kernel promise on the written IOSurfaces, or 0 (see VMCommands.m).
 - (uint32_t)promiseWrittenSurfaces:(VMDevice *)device;
+- (void)reportWrittenSurfaces:(VMDevice *)device;
 @property (nonatomic) void *vmgTrace;   // VMG_TRACE_FRAME record (VMCommands.m)
 @property (nonatomic) uint64_t vmgCommitTime, vmgFlushTime;   // mach_absolute_time, for VMShmStats
 // Encode time: GPU memory for its inline data was refused, so it is not run; it completes with vmgError.

@@ -664,6 +664,17 @@ int drmSurfacePromiseXNU(int fd, const uint32_t *surface_ids, uint32_t count, ui
     return 0;
 }
 
+int drmSurfaceDamageXNU(int fd, const void *rects, uint32_t count)
+{
+    FdState *st = fd_state(fd);
+    if (!st || st->minor < 3) { errno = ENOTSUP; return -ENOTSUP; }
+    if (!count || count > 16) { errno = EINVAL; return -EINVAL; }
+    struct vgpu_surface_damage d = { (uintptr_t)rects, count, 0 };
+    int r = vgpu_ioctl(fd, VGPU_SEL_SURFACE_DAMAGE, &d);
+    if (r) errno = -r;
+    return r;
+}
+
 int drmSyncobjCopyXNU(int fd, uint32_t dst, uint32_t src)
 {
     flush_fd(fd);   // src's fence must be the one of the submits made so far

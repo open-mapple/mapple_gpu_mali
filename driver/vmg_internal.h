@@ -173,6 +173,11 @@ struct vmg_device {
     vmg_pass_desc pass;
     bool in_pass;
     uint32_t pass_draws;              // draws so far in this pass (P5: only the first may become a clear)
+    // Rows [y0, y1) of each IOSurface written since vmg_surface_damage (y1 = ~0u: all), for the display's partial copy;
+    // dmg_pass: this pass's surface colour attachments whose rows each draw adds.
+    struct { uint32_t id, y0, y1; } dmg[16]; unsigned dmg_count;
+    vmg_texture *dmg_pass[VMG_MAX_COLOR];
+    bool dmg_off;                     // the kernel does not take them (older kernel, or mp_idle_damage off)
     // VMG_TRACE_CB: fragment shaders drawn by the current command buffer (printed at the flush when the set changes)
     const char *cb_fs[24]; unsigned cb_fs_count, cb_draws; char cb_last[512];
     uint64_t copy_epoch;               // bumped by every vmg_flush and every copy-out of a copied texture
@@ -246,6 +251,7 @@ void vmg_drm_surface_fd_close(int fd);
 int vmg_drm_bo_fd(int device_fd, uint32_t handle);
 // libdrm-xnu (xf86drm.h, not included here).
 int drmSurfacePromiseXNU(int fd, const uint32_t *surface_ids, uint32_t count, uint32_t timeout_ms, uint32_t *handle);
+int drmSurfaceDamageXNU(int fd, const void *rects, uint32_t count);
 int drmSyncobjCopyXNU(int fd, uint32_t dst, uint32_t src);
 int drmSyncobjReleaseXNU(int fd, uint32_t handle);
 int drmSyncobjDestroy(int fd, uint32_t handle);

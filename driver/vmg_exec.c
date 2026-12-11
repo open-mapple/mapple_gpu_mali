@@ -670,9 +670,52 @@ static void scaled_pass_upscale(vmg_device *dev)
     }
 }
 
+// Surface rows a command buffer writes (vmg_surface_damage). Exact rows only where texture rows are surface rows.
+static void dmg_note(vmg_device *dev, const vmg_texture *t, unsigned level, unsigned slice, uint32_t y0, uint32_t y1)
+{
+    if (dev->dmg_off || !t) return;
+    const vmg_texture *b = t;
+    while (!b->surface_id && b->parent) b = b->parent;
+    if (!b->surface_id) return;
+    if (level || slice || t->first_level || t->first_layer || b->plane || b->desc.rotation || b->surface_copy ||
+        b->ycbcr || b->rgb444 || b->surface_res || b->buffer) {
+        y0 = 0;
+        y1 = ~0u;
+    }
+    unsigned i = 0;
+    while (i < dev->dmg_count && dev->dmg[i].id != b->surface_id) i++;
+    if (i == dev->dmg_count) {
+        if (i == ARRAY_SIZE(dev->dmg)) return;   // not gathered: reported as all
+        dev->dmg[i].id = b->surface_id;
+        dev->dmg[i].y0 = dev->dmg[i].y1 = 0;
+        dev->dmg_count++;
+    }
+    if (y1 == ~0u || dev->dmg[i].y1 == ~0u) {
+        dev->dmg[i].y0 = 0;
+        dev->dmg[i].y1 = ~0u;
+    } else if (y1 > y0) {
+        bool empty = dev->dmg[i].y1 <= dev->dmg[i].y0;
+        dev->dmg[i].y0 = empty ? y0 : MIN2(dev->dmg[i].y0, y0);
+        dev->dmg[i].y1 = empty ? y1 : MAX2(dev->dmg[i].y1, y1);
+    }
+}
+
+// A draw's rows in every tracked attachment: its bounds within the scissor, or the scissor.
+static void dmg_draw(vmg_device *dev, const struct pipe_scissor_state *bounds)
+{
+    uint32_t y0 = dev->scissor.miny, y1 = dev->scissor.maxy;
+    if (bounds) {
+        y0 = MAX2(y0, bounds->miny);
+        y1 = MIN2(y1, bounds->maxy);
+    }
+    for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
+        if (dev->dmg_pass[i]) dmg_note(dev, dev->dmg_pass[i], dev->pass.color[i].level, dev->pass.color[i].slice, y0, y1);
+}
+
 void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
 {
     dev->stats.passes++;
+    const vmg_pass_desc *metal = pass;
     vmg_pass_desc scaled_desc;
     float scale = pass->scale, pending_sx = 0, pending_sy = 0;
     dev->pass_sx = dev->pass_sy = 0;
@@ -750,6 +793,17 @@ void vmg_cmd_begin_pass(vmg_device *dev, const vmg_pass_desc *pass)
         vmg_texture_realize(dev, t);
     }
     if (tiled) pass = &tile_desc;
+    // Rows written: per draw for a loaded attachment drawn as it is; all for a cleared, discarded, scaled or replaced one.
+    for (unsigned i = 0; i < VMG_MAX_COLOR; i++) {
+        const vmg_attachment *a = &metal->color[i];
+        dev->dmg_pass[i] = NULL;
+        if (a->resolve && (a->store == VMG_STORE_RESOLVE || a->store == VMG_STORE_STORE_RESOLVE))
+            dmg_note(dev, a->resolve, a->resolve_level, a->resolve_slice, 0, ~0u);
+        if (!a->texture) continue;
+        bool per_draw = a->load == VMG_LOAD_LOAD && pending_sx == 0 && pass->color[i].texture == a->texture && !a->depth_plane;
+        dmg_note(dev, a->texture, a->level, a->slice, 0, per_draw ? 0 : ~0u);
+        if (per_draw) dev->dmg_pass[i] = a->texture;
+    }
     struct pipe_context *pipe = dev->pipe;
     dev->pass = *pass;
     static int trace_draw = -1;   // VMG_TRACE_DRAW=1: every pass (attachments, load/store) and draw (shader, blend)
@@ -905,6 +959,7 @@ void vmg_cmd_end_pass(vmg_device *dev)
     }
     for (unsigned i = 0; i < VMG_MAX_COLOR + 1; i++)
         if (dev->tile_scratch[i]) scaled_release(dev, dev->tile_scratch[i]), dev->tile_scratch[i] = NULL;
+    memset(dev->dmg_pass, 0, sizeof dev->dmg_pass);
     // A folded texture is sampled through another resource over the same memory, which Panfrost does not know was
     // written: the pass is submitted now, so a later batch that samples it comes after it.
     for (unsigned i = 0; i < VMG_MAX_COLOR; i++)
@@ -1118,8 +1173,11 @@ void vmg_cmd_set_visibility(vmg_device *dev, uint8_t mode, size_t offset)
 // Surface textures a shader stored into (write/read_write textures): copied out like render targets, after the work.
 static void stage_images_written(vmg_device *dev, enum vmg_stage stage, const vmg_shader *sh)
 {
-    for (uint32_t w = sh->refl.textures_written; w; w &= w - 1)
-        vmg_texture_written(dev, dev->stage[stage].textures[__builtin_ctz(w)]);
+    for (uint32_t w = sh->refl.textures_written; w; w &= w - 1) {
+        vmg_texture *t = dev->stage[stage].textures[__builtin_ctz(w)];
+        dmg_note(dev, t, 0, 0, 0, ~0u);
+        vmg_texture_written(dev, t);
+    }
 }
 
 static void bind_stage(vmg_device *dev, enum vmg_stage stage, vmg_shader *sh, const uint32_t *extra_header, unsigned extra_words)
@@ -1361,6 +1419,7 @@ static void cmd_draw(vmg_device *dev, const vmg_draw_info *d)
     uint64_t t0 = stage_now();
     bool bounded = vmg_bounds_draw(dev, p, d, &bounds);
     if (t0) dev->stats.bounds_abs += mach_absolute_time() - t0;
+    dmg_draw(dev, bounded ? &bounds : NULL);
     if (bounded && draw_as_clear(dev, p, &bounds)) {
         dev->pass_draws++;
         dev->stats.clear_draws++;
@@ -1557,6 +1616,7 @@ void vmg_cmd_copy_texture(vmg_device *dev, vmg_texture *src, unsigned ss, unsign
         b.filter = PIPE_TEX_FILTER_NEAREST;
         dev->pipe->blit(dev->pipe, &b);
     }
+    dmg_note(dev, dst, dl, dst->res->target == PIPE_TEXTURE_3D ? 0 : ds, dy, dy + h);
     vmg_texture_written(dev, dst);
 }
 
@@ -1574,6 +1634,7 @@ void vmg_cmd_copy_buffer_to_texture(vmg_device *dev, vmg_resource *src, size_t o
     if (!data) return;
     vmg_texture_write(dev, dst, level, slice, x, y, z, w, h, d, data, row_pitch, image_pitch ? image_pitch : row_pitch * h);
     dev->pipe->buffer_unmap(dev->pipe, x0);
+    dmg_note(dev, dst, level, dst->res->target == PIPE_TEXTURE_3D ? 0 : slice, y, y + h);
     vmg_texture_written(dev, dst);
 }
 
@@ -1690,6 +1751,28 @@ uint32_t vmg_surface_promise(vmg_device *dev, const uint32_t *surface_ids, unsig
     return h;
 }
 
+void vmg_surface_damage(vmg_device *dev, const uint32_t *surface_ids, unsigned count)
+{
+    while (dev->panfrost && !dev->dmg_off && count) {
+        uint32_t r[16][4];   // struct vgpu_damage_rect: surface_id, y0, y1, pad
+        unsigned n = MIN2(count, (unsigned)ARRAY_SIZE(r));
+        for (unsigned k = 0; k < n; k++) {
+            r[k][0] = surface_ids[k]; r[k][1] = 0; r[k][2] = ~0u; r[k][3] = 0;
+            for (unsigned i = 0; i < dev->dmg_count; i++)
+                if (dev->dmg[i].id == surface_ids[k]) { r[k][1] = dev->dmg[i].y0; r[k][2] = dev->dmg[i].y1; }
+        }
+        if (drmSurfaceDamageXNU(dev->fd, r, n)) dev->dmg_off = true;   // the kernel does not take them: stop asking
+        surface_ids += n;
+        count -= n;
+    }
+    dev->dmg_count = 0;
+}
+
+void vmg_surface_damage_reset(vmg_device *dev)
+{
+    dev->dmg_count = 0;
+}
+
 void vmg_surface_promise_resolve(vmg_device *dev, uint32_t promise, vmg_fence *fence)
 {
     if (!promise) return;
@@ -1724,6 +1807,7 @@ void vmg_cmd_dispatch_tile(vmg_device *dev, vmg_compute_pipeline *kernel, uint32
     struct pipe_scissor_state scissor = dev->scissor;
     bool scissor_set = dev->scissor_set;
     uint32_t w = dev->fb.width, h = dev->fb.height;
+    for (unsigned i = 0; i < VMG_MAX_COLOR; i++) dmg_note(dev, saved.color[i].texture, saved.color[i].level, saved.color[i].slice, 0, ~0u);
     // 1. end the pass keeping every attachment
     for (unsigned i = 0; i < VMG_MAX_COLOR; i++) if (dev->pass.color[i].texture) dev->pass.color[i].store = VMG_STORE_STORE;
     if (dev->pass.depth.texture) dev->pass.depth.store = VMG_STORE_STORE;

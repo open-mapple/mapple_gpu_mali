@@ -348,6 +348,11 @@ void vmg_fence_release(vmg_device *dev, vmg_fence *fence);
 // work that writes them (or for at most a second). Lets a command buffer that writes IOSurfaces return from commit
 // before its replay. 0 = not available (too many surfaces, older kernel, llvmpipe).
 uint32_t vmg_surface_promise(vmg_device *dev, const uint32_t *surface_ids, unsigned count);
+// GPU queue, before commit returns: tells the kernel which rows of these IOSurfaces the command buffer just replayed
+// wrote (all for any it has no rows of), so the display copies only those. vmg_surface_damage_reset drops what was
+// gathered, for a command buffer not reported (submitted after commit returned: too late for its swap).
+void vmg_surface_damage(vmg_device *dev, const uint32_t *surface_ids, unsigned count);
+void vmg_surface_damage_reset(vmg_device *dev);
 // Any thread: the promise follows `fence` (NULL: signalled now) and is given back.
 void vmg_surface_promise_resolve(vmg_device *dev, uint32_t promise, vmg_fence *fence);
 
