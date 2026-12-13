@@ -323,6 +323,63 @@ static int pool(void) {
     }
 }
 
+// `camfail stream` (VMG_YCBCR_BUDGET_MB=1): a camera-like stream. Eight 256x256 surfaces from a fixed pool, each kept
+// wrapped as long as it lives (CoreVideo's texture cache), repainted at each use, 300 frames with three command buffers
+// in flight; then the stream changes size (512x512, one copy fills the budget). Copies are owned only by command
+// buffers still in flight (none once all have completed), the pool stays within the budget, and every frame is right.
+static int stream(void) {
+    @autoreleasepool {
+        id<MTLCommandQueue> q;
+        id<MTLDevice> dev = setup(&q);
+        if (!dev) return 1;
+        void *v = ((void *(*)(id, SEL))objc_msgSend)(dev, sel_registerName("vmg"));
+        int bad = 0;
+        vmg_res_counters c;
+        for (int phase = 0; phase < 2; phase++) @autoreleasepool {
+            const int S = phase ? 512 : 256, K = phase ? 4 : 8, F = phase ? 60 : 300, D = phase ? 1 : 3;
+            IOSurfaceRef s[8];
+            id<MTLTexture> t[8];
+            for (int i = 0; i < K; i++) { s[i] = surface(S, S); t[i] = wrap(dev, s[i], 540); }
+            id<MTLBuffer> o[3];
+            for (int i = 0; i < 3; i++) o[i] = [dev newBufferWithLength:(NSUInteger)S * S * 16 options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> fl[3] = {nil, nil, nil};
+            int src[3] = {0, 0, 0};
+            for (int f = 0; f <= F + D; f++) @autoreleasepool {
+                int k = f % D;
+                if (fl[k]) {   // the oldest in flight
+                    [fl[k] waitUntilCompleted];
+                    vmg_res_counters_get(v, &c);
+                    bool ok = !fl[k].error && right(s[src[k]], 540, o[k].contents, S, S);
+                    if (!ok || c.pool_owned > (unsigned)D - 1 || c.pool_bytes > (1u << 20)) {
+                        if (bad++ < 5)
+                            printf("stream: %dx%d frame %d: %s, %u owned with %d in flight, pool %llu KiB\n", S, S, f - D,
+                                   fl[k].error ? "error" : ok ? "right" : "wrong", c.pool_owned, D - 1,
+                                   (unsigned long long)c.pool_bytes >> 10);
+                    }
+                    fl[k] = nil;
+                }
+                if (f >= F) continue;
+                int i = f % K;
+                paint(s[i], (unsigned)f);
+                src[k] = i;
+                fl[k] = [q commandBuffer];
+                encode(fl[k], t[i], o[k], S, S);
+                [fl[k] commit];
+            }
+            vmg_res_counters_get(v, &c);
+            if (c.pool_owned) {
+                bad++;
+                printf("stream: %dx%d: %u copies still owned with nothing in flight\n", S, S, c.pool_owned);
+            }
+            for (int i = 0; i < K; i++) { t[i] = nil; CFRelease(s[i]); }
+        }
+        vmg_res_counters_get(v, &c);
+        printf("stream: %s (pool %llu KiB, %u idle)\n", bad ? "FAILED" : "copies returned after every frame, every frame right",
+               (unsigned long long)c.pool_bytes >> 10, c.pool_idle);
+        return bad != 0;
+    }
+}
+
 int main(int argc, char **argv) {
     g_mock = getenv("VGPU_BACKEND") && !strcmp(getenv("VGPU_BACKEND"), "mock");
     if (argc == 3 && (!strcmp(argv[1], "step") || !strcmp(argv[1], "bo"))) {
@@ -330,6 +387,7 @@ int main(int argc, char **argv) {
         return child((unsigned)atoi(argv[2]), !strcmp(argv[1], "bo"));
     }
     if (argc == 2 && !strcmp(argv[1], "pool")) return pool();
+    if (argc == 2 && !strcmp(argv[1], "stream")) return stream();
     int failed = run(argv[0], false);
     if (g_mock) failed += run(argv[0], true);
     printf("%s\n", failed ? "camfail: FAILED" : "camfail: all passed");

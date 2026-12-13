@@ -305,11 +305,13 @@ static bool upload(vmg_device *dev, struct pipe_resource *res, const struct pipe
 
 // VMG_YCBCR_BUDGET_MB: the RGBA8 copies of 4:2:0 surfaces come from a pool of at most that many bytes instead of one
 // per texture for its whole life (a 3264x2448 camera frame is 30.5 MiB; ten live ones were the recording's refusals).
-// A texture holds one copy (owner) from its first copy-in. A copy whose GPU work has retired (the flush's fence) is
-// taken by the next texture of its size that needs one: first one whose texture is gone (without converting again
-// when it holds the same surface, seed and conversion), then, when the budget is full, the least recently used copy of
-// a live texture (one of another size is freed), which falls back to a 1x1 stand-in and leases again at its next use.
-// Busy copies are never taken.
+// A texture holds a copy (owner) only within the command buffer that samples it: at the flush every copy goes back to
+// the pool and its texture to a 1x1 stand-in, so textures an app keeps alive (CoreVideo's texture caches keep one per
+// pool buffer) hold nothing between frames. The next copy-in leases again: a copy that holds the same surface, seed and
+// conversion is taken back without converting, even while the GPU still reads it; otherwise an idle copy of its size
+// whose GPU work has retired (the flush's fence), then a new one within the budget, then the least recently used idle
+// copy (one of another size is freed). A busy copy is never converted into; with every copy busy and the budget full,
+// the copy-in waits for the oldest flush.
 // Copies nobody leased for a second are freed.
 static bool cvt_busy(const vmg_device *dev, const struct vmg_cvt *c) { return c->used > dev->retired; }
 
@@ -359,9 +361,9 @@ static struct vmg_cvt *cvt_lease(vmg_device *dev, const vmg_texture *t, uint32_t
     uint32_t w = t->desc.width, h = t->desc.height;
     struct vmg_cvt *any = NULL;
     for (struct vmg_cvt *c = dev->cvts; c; c = c->next) {
-        if (c->owner || cvt_busy(dev, c) || c->res->width0 != w || c->res->height0 != h || c->res->format != format) continue;
+        if (c->owner || c->res->width0 != w || c->res->height0 != h || c->res->format != format) continue;
         if (cvt_holds(c, t, seed, pf)) return c;
-        if (!any) any = c;
+        if (!any && !cvt_busy(dev, c)) any = c;
     }
     if (any) return any;
     uint64_t bytes = (uint64_t)w * h * 4;
@@ -467,6 +469,15 @@ static bool cvt_sync(vmg_device *dev, vmg_texture *t)
     cvt_retire(dev, 0);
     if (!c || (!cvt_holds(c, t, seed, pf) && cvt_busy(dev, c))) {
         struct vmg_cvt *n = cvt_lease(dev, t, seed, pf);
+        if (!n && !c) {
+            uint64_t oldest = 0;
+            for (struct vmg_cvt *b = dev->cvts; b; b = b->next)
+                if (!b->owner && cvt_busy(dev, b) && (!oldest || b->used < oldest)) oldest = b->used;
+            if (oldest && oldest <= dev->flushes) {
+                cvt_retire(dev, oldest);
+                n = cvt_lease(dev, t, seed, pf);
+            }
+        }
         if (n) {
             vmg_cvt_release(dev, t);
             n->owner = t;
@@ -1986,6 +1997,8 @@ void vmg_flush(vmg_device *dev, vmg_fence **out)
         dev->retire[dev->retire_count].n = dev->flushes;
         dev->retire[dev->retire_count].f = NULL;
         dev->screen->fence_reference(dev->screen, &dev->retire[dev->retire_count++].f, f);
+        for (struct vmg_cvt *c = dev->cvts; c; c = c->next)
+            if (c->owner) cvt_unlease(dev, c);
         cvt_retire(dev, 0);
         if (clock_gettime_nsec_np(CLOCK_MONOTONIC) - dev->cvt_lease_ns > 1000000000ull) cvt_trim(dev, 0, true);
     }
