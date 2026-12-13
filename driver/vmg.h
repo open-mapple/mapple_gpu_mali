@@ -197,6 +197,17 @@ uint32_t vmg_gpu_product_id(void);
 uint64_t vmg_bo_cache_bytes(void);
 // GPU allocations the kernel refused so far in this process (Mesa dropped the batches that needed them).
 uint64_t vmg_alloc_failures(void);
+// Copies and bindings that failed on this device (VMG_SAFE_ALLOC, VMG_YCBCR_TXN): a command buffer that adds any errs.
+uint64_t vmg_device_failures(vmg_device *dev);
+// Tests: the step-th checked allocation, lock or map from now fails (0: none); returns the steps counted so far.
+unsigned vmg_fail_step(unsigned step);
+typedef struct {
+    int64_t textures, ycbcr_copies, ycbcr_bytes, staging_bytes, staging_peak, fences;
+    uint32_t pool_owned, pool_idle;
+    uint64_t pool_bytes;
+} vmg_res_counters;
+// Live counts (VMG_RES_STATS=1 also prints them, at most once a second, from the flush).
+void vmg_res_counters_get(vmg_device *dev, vmg_res_counters *out);
 // The driver bundle's vmg.env into the environment (variables already set win), once per process.
 void vmg_load_env(void);
 uint64_t vmg_bo_cache_empty(void);

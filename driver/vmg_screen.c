@@ -3,6 +3,7 @@
 #include "vmg_internal.h"
 #include <errno.h>
 #include <limits.h>
+#include <time.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -373,6 +374,70 @@ static vmg_device *g_bo_cache_dev;              // the process's Panfrost device
 uint64_t vmg_bo_cache_bytes(void) { return g_bo_cache_dev ? panfrost_screen_bo_cache_bytes(g_bo_cache_dev->screen) : 0; }
 uint64_t panfrost_screen_alloc_failures(struct pipe_screen *screen);
 uint64_t vmg_alloc_failures(void) { return g_bo_cache_dev ? panfrost_screen_alloc_failures(g_bo_cache_dev->screen) : 0; }
+uint64_t vmg_device_failures(vmg_device *dev) { return dev ? dev->failures : 0; }
+
+static unsigned g_fail_at, g_steps;
+unsigned vmg_fail_step(unsigned step)
+{
+    unsigned was = __atomic_load_n(&g_steps, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_fail_at, step ? was + step : 0, __ATOMIC_RELAXED);
+    return was;
+}
+bool vmg_step_fails(void)
+{
+    unsigned n = __atomic_add_fetch(&g_steps, 1, __ATOMIC_RELAXED);
+    return n == __atomic_load_n(&g_fail_at, __ATOMIC_RELAXED);
+}
+
+int64_t vmg_live_textures, vmg_live_ycbcr, vmg_live_ycbcr_bytes, vmg_staging_bytes, vmg_staging_peak, vmg_live_fences;
+void vmg_staging_add(int64_t bytes)
+{
+    int64_t now = __atomic_add_fetch(&vmg_staging_bytes, bytes, __ATOMIC_RELAXED);
+    int64_t peak = __atomic_load_n(&vmg_staging_peak, __ATOMIC_RELAXED);
+    while (now > peak && !__atomic_compare_exchange_n(&vmg_staging_peak, &peak, now, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+void vmg_res_counters_get(vmg_device *dev, vmg_res_counters *o)
+{
+    memset(o, 0, sizeof *o);
+    o->textures = __atomic_load_n(&vmg_live_textures, __ATOMIC_RELAXED);
+    o->ycbcr_copies = __atomic_load_n(&vmg_live_ycbcr, __ATOMIC_RELAXED);
+    o->ycbcr_bytes = __atomic_load_n(&vmg_live_ycbcr_bytes, __ATOMIC_RELAXED);
+    o->staging_bytes = __atomic_load_n(&vmg_staging_bytes, __ATOMIC_RELAXED);
+    o->staging_peak = __atomic_load_n(&vmg_staging_peak, __ATOMIC_RELAXED);
+    o->fences = __atomic_load_n(&vmg_live_fences, __ATOMIC_RELAXED);
+    for (struct vmg_cvt *c = dev ? dev->cvts : NULL; c; c = c->next) {
+        if (c->owner) o->pool_owned++;
+        else o->pool_idle++;
+        o->pool_bytes += c->bytes;
+    }
+}
+
+// VMG_RES_STATS=1: the live counts at most once a second (GPU queue, from the flush). BOs: created and imported less
+// closed, as the kernel calls count them.
+void vmg_res_report(vmg_device *dev)
+{
+    static int on = -1;
+    static uint64_t last;
+    if (on < 0) on = getenv("VMG_RES_STATS") && atoi(getenv("VMG_RES_STATS")) > 0;
+    if (!on) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (now - last < 1000000000ull) return;
+    last = now;
+    vmg_res_counters c;
+    vmg_res_counters_get(dev, &c);
+    uint64_t calls[VGPU_SEL_COUNT], jobs;
+    vgpu_counters(calls, &jobs);
+    int64_t bos = (int64_t)(calls[VGPU_SEL_CREATE_BO] + calls[VGPU_SEL_IMPORT_IOSURFACE] + calls[VGPU_SEL_IMPORT_USERPTR]) -
+                  (int64_t)calls[VGPU_SEL_GEM_CLOSE];
+    fprintf(stderr, "vmg: res: %lld textures, 4:2:0 copies %lld (%lld KiB), pool %u owned %u idle (%llu KiB), staging %lld KiB"
+            " (peak %lld), %lld fences, %lld BOs (cache %llu KiB), %llu refused, %llu failed\n", (long long)c.textures,
+            (long long)c.ycbcr_copies, (long long)(c.ycbcr_bytes >> 10), c.pool_owned, c.pool_idle,
+            (unsigned long long)(c.pool_bytes >> 10), (long long)(c.staging_bytes >> 10), (long long)(c.staging_peak >> 10),
+            (long long)c.fences, (long long)bos, (unsigned long long)(vmg_bo_cache_bytes() >> 10),
+            (unsigned long long)vmg_alloc_failures(), (unsigned long long)dev->failures);
+}
+
 uint64_t vmg_bo_cache_empty(void)
 {
     uint64_t was = vmg_bo_cache_bytes();
@@ -512,6 +577,7 @@ void vmg_device_destroy(vmg_device *dev)
     if (dev->velems_empty) dev->pipe->delete_vertex_elements_state(dev->pipe, dev->velems_empty);
     if (dev->blend_default) dev->pipe->delete_blend_state(dev->pipe, dev->blend_default);
     vmg_scaled_destroy(dev);
+    vmg_cvt_destroy(dev);
     if (dev->blitter) util_blitter_destroy(dev->blitter);
     if (dev->rotate_vs) dev->pipe->delete_vs_state(dev->pipe, dev->rotate_vs);
     vmg_turn_shaders_destroy(dev);
@@ -653,9 +719,12 @@ static void texture_template(vmg_device *dev, const vmg_texture_desc *d, struct 
     (void)dev;
 }
 
+// Takes the reference to res; NULL (res released) when the wrapper cannot be allocated.
 static vmg_texture *texture_wrap(struct pipe_resource *res, const vmg_texture_desc *d)
 {
-    vmg_texture *t = calloc(1, sizeof *t);
+    vmg_texture *t = vmg_step_fails() ? NULL : calloc(1, sizeof *t);
+    if (!t) { pipe_resource_reference(&res, NULL); return NULL; }
+    __atomic_add_fetch(&vmg_live_textures, 1, __ATOMIC_RELAXED);
     t->res = res;
     t->desc = *d;
     t->mtl_format = d->mtl_format;
@@ -729,6 +798,7 @@ vmg_texture *vmg_texture_create(vmg_device *dev, const vmg_texture_desc *d)
         struct pipe_resource *r = dev->screen->resource_create(dev->screen, &stand);
         if (r) {
             vmg_texture *t = texture_wrap(r, d);
+            if (!t) return NULL;
             t->lazy_samples = templ.nr_samples;
             t->lazy_templ = templ;
             return t;
@@ -838,6 +908,7 @@ static vmg_texture *copied_texture(vmg_device *dev, const vmg_texture_desc *d, s
     struct pipe_resource *res = dev->screen->resource_create(dev->screen, templ);
     if (!res) { if (s) CFRelease(s); return NULL; }
     vmg_texture *t = texture_wrap(res, d);
+    if (!t) { CFRelease(s); return NULL; }
     t->surface_id = surface_id; t->plane = plane; t->surface_copy = true;
     t->surface = (void *)s;
     static int logged;
@@ -875,11 +946,22 @@ static vmg_texture *ycbcr_texture(vmg_device *dev, const vmg_texture_desc *d, ui
     templ.height0 = (uint16_t)d->height;
     templ.depth0 = templ.array_size = 1;
     templ.bind = PIPE_BIND_SAMPLER_VIEW;
-    struct pipe_resource *res = ok ? dev->screen->resource_create(dev->screen, &templ) : NULL;
+    // VMG_YCBCR_BUDGET_MB: the RGBA8 copy comes from the pool at the first copy-in (vmg_texture_sync); the device's
+    // 1x1 stand-in until then.
+    bool pooled = ok && vmg_ycbcr_budget();
+    struct pipe_resource *res = NULL;
+    if (pooled) pipe_resource_reference(&res, vmg_cvt_stub(dev));
+    else if (ok) res = vmg_step_fails() ? NULL : dev->screen->resource_create(dev->screen, &templ);
     if (!res) { CFRelease(s); return NULL; }
     vmg_texture *t = texture_wrap(res, d);
+    if (!t) { CFRelease(s); return NULL; }
+    t->format = templ.format;   // the copy's (the stand-in is UNORM)
     t->surface_id = surface_id; t->surface_copy = t->ycbcr = true;
     t->surface = (void *)s;
+    if (!pooled) {
+        __atomic_add_fetch(&vmg_live_ycbcr, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&vmg_live_ycbcr_bytes, (int64_t)templ.width0 * templ.height0 * 4, __ATOMIC_RELAXED);
+    }
     return t;
 }
 
@@ -925,6 +1007,7 @@ static vmg_texture *rgb444_texture(vmg_device *dev, const vmg_texture_desc *d, u
                 mod == 0 ? " (linear)" : "");
     }
     vmg_texture *t = texture_wrap(res, d);
+    if (!t) { CFRelease(s); return NULL; }
     t->surface_id = surface_id; t->surface_copy = t->rgb444 = true;
     t->surface = (void *)s;
     return t;
@@ -1029,6 +1112,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
         struct pipe_resource *r = fits ? dev->screen->resource_create(dev->screen, &templ) : NULL;
         if (!r) { CFRelease(s); return NULL; }
         vmg_texture *t = texture_wrap(r, d);
+        if (!t) { CFRelease(s); return NULL; }
         t->surface_id = surface_id; t->plane = plane; t->surface_copy = true;
         t->surface = (void *)s;
         return t;
@@ -1054,6 +1138,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
             res = dev->screen->resource_create(dev->screen, &templ);
             if (!res) { CFRelease(s); return NULL; }
             t = texture_wrap(res, d);
+            if (!t) { CFRelease(s); return NULL; }
             t->surface_id = surface_id; t->plane = plane; t->surface_copy = true;
             t->surface = (void *)s;
             const char *why = surface_import(dev, t, &templ, across, down, bpr);
@@ -1119,9 +1204,11 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
         if (res && (wh.stride & 63)) {
             // Imported in place with rows not a multiple of 64 bytes (VMG_FOLDED_TEX: rendered in place, sampled folded)
             vmg_texture *t = texture_wrap(res, d);
+            if (!t) return NULL;
             t->surface_id = surface_id; t->plane = plane;
             if (fold_import(dev, t, &templ, wh.stride)) return t;
             free(t);   // the reference to res goes with the copy fallback below
+            __atomic_sub_fetch(&vmg_live_textures, 1, __ATOMIC_RELAXED);
             pipe_resource_reference(&res, NULL);
         }
         if (!res) return copied_texture(dev, d, &templ, surface_id, plane);
@@ -1148,6 +1235,7 @@ vmg_texture *vmg_texture_create_iosurface(vmg_device *dev, const vmg_texture_des
     }
     if (!res) return NULL;
     vmg_texture *t = texture_wrap(res, d);
+    if (!t) return NULL;
     t->surface_id = surface_id; t->plane = plane;
     return t;
 }
@@ -1166,6 +1254,7 @@ vmg_texture *vmg_texture_create_buffer(vmg_device *dev, const vmg_texture_desc *
         struct pipe_resource *r = NULL;
         pipe_resource_reference(&r, buffer->res);
         vmg_texture *t = texture_wrap(r, d);
+        if (!t) return NULL;
         t->format = templ.format;
         t->target = PIPE_BUFFER;
         t->last_level = 0; t->last_layer = 0;
@@ -1241,6 +1330,7 @@ vmg_texture *vmg_texture_create_buffer(vmg_device *dev, const vmg_texture_desc *
         }
     }
     vmg_texture *t = texture_wrap(res, d);
+    if (!t) return NULL;
     if (buffer->map) { t->buffer = buffer; t->buffer_offset = offset; t->buffer_bpr = bpr; t->surface_copy = true; t->bcopy = c; }
     return t;
 }
@@ -1252,7 +1342,9 @@ vmg_texture *vmg_texture_create_view(vmg_device *dev, vmg_texture *parent, unsig
                                      const uint8_t swizzle[4])
 {
     vmg_texture_realize(dev, parent);
-    vmg_texture *t = calloc(1, sizeof *t);
+    vmg_texture *t = vmg_step_fails() ? NULL : calloc(1, sizeof *t);
+    if (!t) return NULL;
+    __atomic_add_fetch(&vmg_live_textures, 1, __ATOMIC_RELAXED);
     pipe_resource_reference(&t->res, parent->res);
     pipe_resource_reference(&t->fold_res, parent->fold_res);
     t->fold = parent->fold; t->fold_shift = parent->fold_shift; t->fold_stride_px = parent->fold_stride_px;
@@ -1287,11 +1379,17 @@ void vmg_texture_release(vmg_device *dev, vmg_texture *t)
         if (dev->pipe->sampler_view_release) dev->pipe->sampler_view_release(dev->pipe, t->view);
         else pipe_sampler_view_reference(&t->view, NULL);
     }
+    if (t->ycbcr && !t->parent && !vmg_ycbcr_budget()) {
+        __atomic_sub_fetch(&vmg_live_ycbcr, 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&vmg_live_ycbcr_bytes, (int64_t)t->res->width0 * t->res->height0 * 4, __ATOMIC_RELAXED);
+    }
+    vmg_cvt_release(dev, t);
     pipe_resource_reference(&t->res, NULL);
     pipe_resource_reference(&t->surface_res, NULL);
     pipe_resource_reference(&t->fold_res, NULL);
     if (t->surface) CFRelease(t->surface);
     free(t);
+    __atomic_sub_fetch(&vmg_live_textures, 1, __ATOMIC_RELAXED);
 }
 
 bool vmg_texture_is_copied(vmg_texture *t) { return t && t->surface_copy; }
@@ -1333,6 +1431,7 @@ uint32_t vmg_xr_pack(const vmg_texture *t, const uint16_t in[4])
 void vmg_texture_write(vmg_device *dev, vmg_texture *t, unsigned level, unsigned slice, uint32_t x, uint32_t y, uint32_t z,
                        uint32_t w, uint32_t h, uint32_t d, const void *data, size_t row_pitch, size_t image_pitch)
 {
+    if (!vmg_texture_pooled_ready(dev, t)) return;
     vmg_texture_realize(dev, t);
     struct pipe_box box;
     u_box_3d((int)x, (int)y, (int)layer_of(t, slice, z), (int)w, (int)h, (int)MAX2(d, 1), &box);
@@ -1358,6 +1457,7 @@ void vmg_texture_write(vmg_device *dev, vmg_texture *t, unsigned level, unsigned
 void vmg_texture_read(vmg_device *dev, vmg_texture *t, unsigned level, unsigned slice, uint32_t x, uint32_t y, uint32_t z,
                       uint32_t w, uint32_t h, uint32_t d, void *data, size_t row_pitch, size_t image_pitch)
 {
+    if (!vmg_texture_pooled_ready(dev, t)) return;
     vmg_texture_realize(dev, t);
     struct pipe_box box;
     u_box_3d((int)x, (int)y, (int)layer_of(t, slice, z), (int)w, (int)h, (int)MAX2(d, 1), &box);

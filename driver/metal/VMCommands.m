@@ -713,14 +713,15 @@ static void VMWaitCompletion(VMDevice *device, VMCommandQueue *queue, VMCommandB
                 vgpu_counters(calls0, &jobs0);
             }
             // A refused GPU allocation drops what needed it (Mesa does not submit that batch) and fails the command
-            // buffer; one refused at encode time is not run at all.
-            uint64_t refused = vmg_alloc_failures();
+            // buffer; one refused at encode time is not run at all. So does a texture that could not be copied in
+            // (VMG_SAFE_ALLOC, VMG_YCBCR_TXN): the work that sampled it was skipped.
+            uint64_t refused = vmg_alloc_failures(), failed = vmg_device_failures(device.vmg);
             vmg_surface_damage_reset(device.vmg);
             if (!cb.vmgRefused) [cb execute];
             if (trace) trace->replayed = mach_absolute_time();
             vmg_fence *fence = NULL;
             vmg_flush(device.vmg, &fence);
-            if (cb.vmgRefused || vmg_alloc_failures() != refused)
+            if (cb.vmgRefused || vmg_alloc_failures() != refused || vmg_device_failures(device.vmg) != failed)
                 cb.vmgError = [NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorOutOfMemory
                                               userInfo:@{ NSLocalizedDescriptionKey : @"GPU memory refused" }];
             cb.vmgFlushTime = mach_absolute_time();

@@ -87,10 +87,29 @@ struct vmg_texture {
     struct pipe_resource *fold_res;
     uint8_t fold, fold_shift;
     uint32_t fold_stride_px;
+    struct vmg_cvt *cvt;              // VMG_YCBCR_BUDGET_MB: the pooled RGBA8 copy a 4:2:0 texture holds (else NULL)
 };
 
-// Copied textures (surface_copy): IOSurface/buffer -> texture (to_texture) or back.
-void vmg_texture_sync(vmg_device *dev, vmg_texture *t, bool to_texture);
+// Copied textures (surface_copy): IOSurface/buffer -> texture (to_texture) or back. False only when VMG_SAFE_ALLOC or
+// VMG_YCBCR_TXN found the copy failed: the texture then has no valid contents (dev->failures counts it).
+bool vmg_texture_sync(vmg_device *dev, vmg_texture *t, bool to_texture);
+// The switches of the safe failure paths (each off by default): VMG_SAFE_ALLOC=1 checks allocations and uploads and
+// skips the draw, dispatch or copy whose texture failed; VMG_YCBCR_TXN=1 commits a 4:2:0 conversion (seed, epoch)
+// only once it succeeded; VMG_YCBCR_BUDGET_MB=n pools the RGBA8 copies of 4:2:0 surfaces within n MiB (vmg_exec.c).
+bool vmg_safe_alloc_on(void);
+bool vmg_ycbcr_txn_on(void);
+uint64_t vmg_ycbcr_budget(void);
+void vmg_cvt_release(vmg_device *dev, vmg_texture *t);
+struct pipe_resource *vmg_cvt_stub(vmg_device *dev);
+// A pooled 4:2:0 texture's resource made its copy before a CPU or blit access to it; false: none could be had.
+bool vmg_texture_pooled_ready(vmg_device *dev, vmg_texture *t);
+void vmg_cvt_destroy(vmg_device *dev);
+// A checked allocation, lock or map: true when the test hook (vmg_fail_step) says this one fails.
+bool vmg_step_fails(void);
+// Live counts (vmg_screen.c): textures, 4:2:0 copies and their bytes, CPU staging bytes (now and peak), fences.
+extern int64_t vmg_live_textures, vmg_live_ycbcr, vmg_live_ycbcr_bytes, vmg_staging_bytes, vmg_staging_peak, vmg_live_fences;
+void vmg_staging_add(int64_t bytes);
+void vmg_res_report(vmg_device *dev);
 void vmg_turn_shaders_destroy(vmg_device *dev);
 // BGR10_XR(_sRGB), packed in memory and half floats in the texture (vmg_screen.c).
 bool vmg_texture_is_xr(const vmg_texture *t);
@@ -210,6 +229,26 @@ struct vmg_device {
     vmg_texture *tile_scratch[VMG_MAX_COLOR + 1];   // VMG_MSAA_TILE: discarded targets of the current pass
     void *fold_cso[VMG_STAGES];                      // VMG_FOLDED_TEX: the variant bound for a stage (NULL: the base)
     uint32_t fold_table[VMG_STAGES][VMG_FOLD_TABLE_BYTES / 4];
+    uint64_t failures;                // copies and bindings that failed (VMG_SAFE_ALLOC, VMG_YCBCR_TXN): the command buffer errs
+    bool bind_failed;                 // a texture the current draw or dispatch needs has no contents: it is skipped
+    // VMG_YCBCR_BUDGET_MB: the pooled copies, their bytes, flushes made, the newest known retired, and the fences of
+    // flushes not yet known retired (oldest first).
+    struct vmg_cvt *cvts;
+    uint64_t cvt_bytes, flushes, retired, cvt_lease_ns;
+    struct pipe_resource *cvt_stub;   // the 1x1 stand-in of a 4:2:0 texture without a copy (vmg_cvt_stub)
+    struct { uint64_t n; struct pipe_fence_handle *f; } retire[16];
+    unsigned retire_count;
+};
+
+// A pooled RGBA8 copy of a 4:2:0 surface: owned by at most one texture; its contents are those of (surface_id, seed)
+// converted as mtl_format from pixel_format when valid. used: the flush that last sampled it (busy until retired).
+struct vmg_cvt {
+    struct vmg_cvt *next;
+    struct pipe_resource *res;
+    vmg_texture *owner;
+    uint64_t bytes, used;
+    uint32_t surface_id, seed, mtl_format, pixel_format;
+    bool valid;
 };
 
 struct vmg_scaled { struct vmg_scaled *next; vmg_texture *tex; bool busy; };
