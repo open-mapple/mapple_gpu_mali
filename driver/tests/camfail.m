@@ -249,6 +249,27 @@ static int pool(void) {
                            (unsigned long long)c.pool_bytes >> 10);
                 }
             }
+        // another size while the pool is full of copies owned by live textures (the camera's preview, then a photo):
+        // they give way
+        @autoreleasepool {
+            enum { L = 512 };   // 1 MiB: the whole budget
+            IOSurfaceRef ls = surface(L, L);
+            paint(ls, 300);
+            id<MTLTexture> lt = wrap(dev, ls, 540);
+            id<MTLBuffer> lo = [dev newBufferWithLength:L * L * 16 options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            encode(cb, lt, lo, L, L);
+            [cb commit];
+            [cb waitUntilCompleted];
+            vmg_res_counters_get(v, &c);
+            if (cb.error || !right(ls, 540, lo.contents, L, L) || c.pool_bytes > (1u << 20)) {
+                bad++;
+                printf("pool: 512x512 with the pool full of 256x256: %s, pool %llu KiB\n",
+                       cb.error ? "error" : "wrong or over budget", (unsigned long long)c.pool_bytes >> 10);
+            }
+            lt = nil;
+            CFRelease(ls);
+        }
         // more copies at once in one command buffer than fit: 4 x 256 KiB fit, so ask for five
         @autoreleasepool {
             IOSurfaceRef big[5];

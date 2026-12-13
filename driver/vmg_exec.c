@@ -308,7 +308,8 @@ static bool upload(vmg_device *dev, struct pipe_resource *res, const struct pipe
 // A texture holds one copy (owner) from its first copy-in. A copy whose GPU work has retired (the flush's fence) is
 // taken by the next texture of its size that needs one: first one whose texture is gone (without converting again
 // when it holds the same surface, seed and conversion), then, when the budget is full, the least recently used copy of
-// a live texture, which falls back to a 1x1 stand-in and leases again at its next use. Busy copies are never taken.
+// a live texture (one of another size is freed), which falls back to a 1x1 stand-in and leases again at its next use.
+// Busy copies are never taken.
 // Copies nobody leased for a second are freed.
 static bool cvt_busy(const vmg_device *dev, const struct vmg_cvt *c) { return c->used > dev->retired; }
 
@@ -371,8 +372,15 @@ static struct vmg_cvt *cvt_lease(vmg_device *dev, const vmg_texture *t, uint32_t
             if (c->owner != t && !cvt_busy(dev, c) && c->res->width0 == w && c->res->height0 == h && c->res->format == format &&
                 (!lru || c->used < lru->used))
                 lru = c;
-        if (lru && cvt_unlease(dev, lru)) return lru;
-        return NULL;
+        if (lru) return cvt_unlease(dev, lru) ? lru : NULL;
+        // none of this size: idle copies of other sizes give way, least recently used first
+        while (dev->cvt_bytes + bytes > vmg_ycbcr_budget()) {
+            lru = NULL;
+            for (struct vmg_cvt *c = dev->cvts; c; c = c->next)
+                if (c->owner != t && !cvt_busy(dev, c) && (!lru || c->used < lru->used)) lru = c;
+            if (!lru || !cvt_unlease(dev, lru)) return NULL;
+            cvt_free(dev, lru);
+        }
     }
     struct pipe_resource templ;
     memset(&templ, 0, sizeof templ);
