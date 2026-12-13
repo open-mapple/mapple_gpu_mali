@@ -413,6 +413,12 @@ struct pipe_resource *vmg_cvt_stub(vmg_device *dev)
         templ.width0 = templ.height0 = templ.depth0 = templ.array_size = 1;
         templ.bind = PIPE_BIND_SAMPLER_VIEW;
         dev->cvt_stub = vmg_step_fails() ? NULL : dev->screen->resource_create(dev->screen, &templ);
+        if (dev->cvt_stub) {   // transparent black, as an unbound texture reads
+            static const uint32_t zero = 0;
+            struct pipe_box box;
+            u_box_2d(0, 0, 1, 1, &box);
+            dev->pipe->texture_subdata(dev->pipe, dev->cvt_stub, 0, PIPE_MAP_WRITE, &box, &zero, 4, 0);
+        }
     }
     return dev->cvt_stub;
 }
