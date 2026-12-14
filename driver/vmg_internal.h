@@ -93,9 +93,10 @@ struct vmg_texture {
 // Copied textures (surface_copy): IOSurface/buffer -> texture (to_texture) or back. False only when VMG_SAFE_ALLOC or
 // VMG_YCBCR_TXN found the copy failed: the texture then has no valid contents (dev->failures counts it).
 bool vmg_texture_sync(vmg_device *dev, vmg_texture *t, bool to_texture);
-// The switches of the safe failure paths (each off by default): VMG_SAFE_ALLOC=1 checks allocations and uploads and
-// skips the draw, dispatch or copy whose texture failed; VMG_YCBCR_TXN=1 commits a 4:2:0 conversion (seed, epoch)
-// only once it succeeded; VMG_YCBCR_BUDGET_MB=n pools the RGBA8 copies of 4:2:0 surfaces within n MiB (vmg_exec.c).
+// The switches of the safe failure paths: VMG_SAFE_ALLOC=1 checks allocations and uploads and skips the draw, dispatch
+// or copy whose texture failed; VMG_YCBCR_TXN=1 commits a 4:2:0 conversion (seed, epoch) only once it succeeded (both
+// off by default). The RGBA8 copies of 4:2:0 surfaces come from a pool, within VMG_YCBCR_BUDGET_MB=n MiB when set;
+// VMG_YCBCR_BUDGET_MB=0 turns the pool off (vmg_exec.c).
 bool vmg_safe_alloc_on(void);
 bool vmg_ycbcr_txn_on(void);
 uint64_t vmg_ycbcr_budget(void);

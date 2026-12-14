@@ -946,8 +946,8 @@ static vmg_texture *ycbcr_texture(vmg_device *dev, const vmg_texture_desc *d, ui
     templ.height0 = (uint16_t)d->height;
     templ.depth0 = templ.array_size = 1;
     templ.bind = PIPE_BIND_SAMPLER_VIEW;
-    // VMG_YCBCR_BUDGET_MB: the RGBA8 copy comes from the pool at the first copy-in (vmg_texture_sync); the device's
-    // 1x1 stand-in until then.
+    // Pooled (unless VMG_YCBCR_BUDGET_MB=0): the RGBA8 copy comes from the pool at the first copy-in
+    // (vmg_texture_sync); the device's 1x1 stand-in until then.
     bool pooled = ok && vmg_ycbcr_budget();
     struct pipe_resource *res = NULL;
     if (pooled) pipe_resource_reference(&res, vmg_cvt_stub(dev));

@@ -323,10 +323,11 @@ static int pool(void) {
     }
 }
 
-// `camfail stream` (VMG_YCBCR_BUDGET_MB=1): a camera-like stream. Eight 256x256 surfaces from a fixed pool, each kept
+// `camfail stream` (VMG_YCBCR_BUDGET_MB=1, or unset: no cap): a camera-like stream. Eight 256x256 surfaces from a fixed pool, each kept
 // wrapped as long as it lives (CoreVideo's texture cache), repainted at each use, 300 frames with three command buffers
 // in flight; then the stream changes size (512x512, one copy fills the budget). Copies are owned only by command
-// buffers still in flight (none once all have completed), the pool stays within the budget, and every frame is right.
+// buffers still in flight (none once all have completed), no texture keeps a copy of its own, the pool stays within
+// the budget (without one: at most one copy more than in flight, of each size), and every frame is right.
 static int stream(void) {
     @autoreleasepool {
         id<MTLCommandQueue> q;
@@ -334,12 +335,16 @@ static int stream(void) {
         if (!dev) return 1;
         void *v = ((void *(*)(id, SEL))objc_msgSend)(dev, sel_registerName("vmg"));
         int bad = 0;
+        const char *mb = getenv("VMG_YCBCR_BUDGET_MB");
+        unsigned long long budget = mb ? strtoull(mb, NULL, 10) << 20 : 0;
         vmg_res_counters c;
         for (int phase = 0; phase < 2; phase++) @autoreleasepool {
             const int S = phase ? 512 : 256, K = phase ? 4 : 8, F = phase ? 60 : 300, D = phase ? 1 : 3;
             IOSurfaceRef s[8];
             id<MTLTexture> t[8];
             for (int i = 0; i < K; i++) { s[i] = surface(S, S); t[i] = wrap(dev, s[i], 540); }
+            vmg_res_counters_get(v, &c);
+            unsigned long long cap = budget ? budget : c.pool_bytes + (unsigned long long)(D + 1) * S * S * 4;
             id<MTLBuffer> o[3];
             for (int i = 0; i < 3; i++) o[i] = [dev newBufferWithLength:(NSUInteger)S * S * 16 options:MTLResourceStorageModeShared];
             id<MTLCommandBuffer> fl[3] = {nil, nil, nil};
@@ -350,11 +355,11 @@ static int stream(void) {
                     [fl[k] waitUntilCompleted];
                     vmg_res_counters_get(v, &c);
                     bool ok = !fl[k].error && right(s[src[k]], 540, o[k].contents, S, S);
-                    if (!ok || c.pool_owned > (unsigned)D - 1 || c.pool_bytes > (1u << 20)) {
+                    if (!ok || c.pool_owned > (unsigned)D - 1 || c.ycbcr_copies || c.pool_bytes > cap) {
                         if (bad++ < 5)
-                            printf("stream: %dx%d frame %d: %s, %u owned with %d in flight, pool %llu KiB\n", S, S, f - D,
-                                   fl[k].error ? "error" : ok ? "right" : "wrong", c.pool_owned, D - 1,
-                                   (unsigned long long)c.pool_bytes >> 10);
+                            printf("stream: %dx%d frame %d: %s, %u owned with %d in flight, %u own copies, pool %llu KiB\n",
+                                   S, S, f - D, fl[k].error ? "error" : ok ? "right" : "wrong", c.pool_owned, D - 1,
+                                   (unsigned)c.ycbcr_copies, (unsigned long long)c.pool_bytes >> 10);
                     }
                     fl[k] = nil;
                 }

@@ -278,11 +278,12 @@ bool vmg_ycbcr_txn_on(void)
     return on;
 }
 
+// Unset: the pool without a cap. VMG_YCBCR_BUDGET_MB=0: no pool, one copy per texture for its whole life.
 uint64_t vmg_ycbcr_budget(void)
 {
-    static int64_t mb = -1;
-    if (mb < 0) mb = getenv("VMG_YCBCR_BUDGET_MB") ? MAX2(atoll(getenv("VMG_YCBCR_BUDGET_MB")), 0) : 0;
-    return (uint64_t)mb << 20;
+    static int64_t mb = -2;
+    if (mb == -2) mb = getenv("VMG_YCBCR_BUDGET_MB") ? MAX2(atoll(getenv("VMG_YCBCR_BUDGET_MB")), 0) : -1;
+    return mb < 0 ? UINT64_MAX : (uint64_t)mb << 20;
 }
 
 // texture_subdata that says whether it wrote: Gallium's returns nothing, and a refused staging texture or BO leaves the
@@ -303,7 +304,7 @@ static bool upload(vmg_device *dev, struct pipe_resource *res, const struct pipe
     return true;
 }
 
-// VMG_YCBCR_BUDGET_MB: the RGBA8 copies of 4:2:0 surfaces come from a pool of at most that many bytes instead of one
+// The RGBA8 copies of 4:2:0 surfaces come from a pool (of at most VMG_YCBCR_BUDGET_MB, when set) instead of one
 // per texture for its whole life (a 3264x2448 camera frame is 30.5 MiB; ten live ones were the recording's refusals).
 // A texture holds a copy (owner) only within the command buffer that samples it: at the flush every copy goes back to
 // the pool and its texture to a 1x1 stand-in, so textures an app keeps alive (CoreVideo's texture caches keep one per
